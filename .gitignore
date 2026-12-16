@@ -1,4 +1,5 @@
 /target
+/init
 
 # macOS metadata (AppleDouble files appear on exFAT drives)
 ._*
