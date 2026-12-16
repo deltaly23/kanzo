@@ -1607,7 +1607,6 @@ const previewStatus = $("#file-preview-status");
 const previewOpen = $("#file-preview-open");
 const previewChoice = $("#file-preview-choice");
 const previewFormats = new Map();
-let currentPreviewFormat = "";
 let previewRequest = null;
 let previewPath = "";
 let previewData = null;
@@ -1680,21 +1679,35 @@ function configurePreviewChoices(preview) {
   if (preview.kind !== "download") {
     previewFormats.set("text", { label: "Plain text", content: renderPlainPreview(preview) });
   }
-  currentPreviewFormat = previewFormats.keys().next().value || "";
-  const options = Array.from(previewFormats, ([value, { label }]) => el("option", { value }, tr(label)));
-  if (!options.length) options.push(el("option", { value: "", disabled: true }, tr("Choose action")));
-  options.push(el("option", { value: "download" }, tr("Download")));
-  previewChoice.replaceChildren(...options);
-  previewChoice.value = currentPreviewFormat;
+  previewFormats.set("download", {
+    label: "Download",
+    content: el("button", {
+      id: "file-preview-download", class: "btn", type: "button", onclick: downloadPreview,
+    }, tr("Download file")),
+  });
+  previewChoice.replaceChildren(...Array.from(previewFormats, ([value, { label }]) => el("option", { value }, tr(label))));
   previewChoice.hidden = false;
-  if (currentPreviewFormat) previewBody.replaceChildren(previewFormats.get(currentPreviewFormat).content);
+  showPreviewFormat(previewFormats.keys().next().value);
+}
+
+function showPreviewFormat(format) {
+  const mode = previewFormats.get(format);
+  if (!mode || !previewData) return;
+  previewChoice.value = format;
+  previewBody.replaceChildren(mode.content);
+  previewOpen.hidden = format === "download" || !previewData.canOpenEditor;
+  if (previewData.kind === "download") {
+    setPreviewStatus(tr("No preview available for this file."));
+  } else {
+    setPreviewStatus(format === "text" && previewData.kind === "markdown" && !previewFormats.has("markdown") && previewData.text.trim()
+      ? tr("Markdown formatting unavailable. Showing plain text.") : "");
+  }
 }
 
 function resetPreviewChoices() {
   previewChoice.hidden = true;
   previewChoice.replaceChildren();
   previewFormats.clear();
-  currentPreviewFormat = "";
   previewData = null;
   previewBody.replaceChildren();
 }
@@ -1759,16 +1772,7 @@ function downloadPreview() {
   }
 }
 
-previewChoice.addEventListener("change", () => {
-  const choice = previewChoice.value;
-  if (choice === "download") {
-    previewChoice.value = currentPreviewFormat;
-    downloadPreview();
-  } else if (previewFormats.has(choice)) {
-    currentPreviewFormat = choice;
-    previewBody.replaceChildren(previewFormats.get(choice).content);
-  }
-});
+previewChoice.addEventListener("change", () => showPreviewFormat(previewChoice.value));
 
 panel.addEventListener("click", async (e) => {
   const link = e.target.closest('a[href^="file:///"]');
@@ -1782,7 +1786,8 @@ panel.addEventListener("click", async (e) => {
   const board = state.on;
   previewPath = path;
   resetPreviewChoices();
-  previewOpen.hidden = !/^(localhost|127\.0\.0\.1|\[::1\])$/i.test(location.hostname);
+  const canOpenEditor = /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(location.hostname);
+  previewOpen.hidden = !canOpenEditor;
   $("#file-preview-name").textContent = path.split(/[\\/]/).pop() || tr("File preview");
   $("#file-preview-close").setAttribute("aria-label", tr("Close"));
   previewChoice.setAttribute("aria-label", tr("Preview options"));
@@ -1798,17 +1803,11 @@ panel.addEventListener("click", async (e) => {
       throw new Error("Unsupported preview format.");
     }
     $("#file-preview-name").textContent = preview.name;
+    previewData = { ...preview, canOpenEditor };
     if (preview.kind === "download") {
-      previewOpen.hidden = true;
-      previewData = { downloadUrl: base(board) + "/api/download?" + new URLSearchParams({ path }) };
-      configurePreviewChoices(preview);
-      setPreviewStatus(tr("No preview available for this file."));
-    } else {
-      configurePreviewChoices(preview);
-      previewData = preview;
-      setPreviewStatus(preview.kind === "markdown" && !previewFormats.has("markdown") && preview.text.trim()
-        ? tr("Markdown formatting unavailable. Showing plain text.") : "");
+      previewData.downloadUrl = base(board) + "/api/download?" + new URLSearchParams({ path });
     }
+    configurePreviewChoices(preview);
   } catch (err) {
     if (filePreview.open && previewRequest === request) setPreviewStatus(tr(err.message), true);
   }

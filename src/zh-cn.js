@@ -250,7 +250,7 @@ const ZH_CN = {
   "Plain text": "纯文本",
   "Download": "下载",
   "Preview options": "预览选项",
-  "Choose action": "选择操作",
+  "Download file": "下载文件",
   "No preview available for this file.": "此文件无法预览。",
   "Markdown formatting unavailable. Showing plain text.": "无法渲染 Markdown，已显示纯文本。",
   "File preview": "文件预览",
