@@ -371,10 +371,10 @@ Preview formats: TXT, MD, MARKDOWN, CSV, TSV, LOG, JSON, YAML, YML and TOML, as 
 and **Plain text** in the menu beside the close button shows the original source. If formatting is
 unavailable (for example, the Markdown source exceeds 256 KiB), the preview opens as plain text automatically. Markdown previews
 show link labels and image descriptions without opening links, loading images, or executing embedded HTML.
-Other supported formats open as plain text. **Download** is the last mode in the menu and shows a
-**Download file** button. Click it to save the original approved file, never the formatted HTML.
-Shared regular files that cannot be previewed (such as PDFs, ZIPs or larger files) open directly in
-**Download** mode, without a selector. Those files are streamed on demand.
+Other supported formats open as plain text. The last option in the selector, **Download**, saves the
+original approved file immediately without leaving the current view. Shared regular files that cannot be
+previewed (such as PDFs, ZIPs or larger files) have no selector and show a **Download file** button
+instead. Those files are streamed on demand.
 An existing path alone does not grant access: downloads require the same `preview_files` or `preview_dirs` approval.
 Links to symlinked files or subfolders are blocked, and dot-prefixed entries inside shared folders are skipped.
 For joined boards, configure previews on the shared board's host.

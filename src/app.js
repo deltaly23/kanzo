@@ -1607,6 +1607,7 @@ const previewStatus = $("#file-preview-status");
 const previewOpen = $("#file-preview-open");
 const previewChoice = $("#file-preview-choice");
 const previewFormats = new Map();
+let activePreviewFormat = "";
 let previewRequest = null;
 let previewPath = "";
 let previewData = null;
@@ -1693,6 +1694,7 @@ function configurePreviewChoices(preview) {
 function showPreviewFormat(format) {
   const mode = previewFormats.get(format);
   if (!mode || !previewData) return;
+  activePreviewFormat = format;
   previewChoice.value = format;
   previewBody.replaceChildren(mode.content);
   previewOpen.hidden = format === "download" || !previewData.canOpenEditor;
@@ -1708,6 +1710,7 @@ function resetPreviewChoices() {
   previewChoice.hidden = true;
   previewChoice.replaceChildren();
   previewFormats.clear();
+  activePreviewFormat = "";
   previewData = null;
   previewBody.replaceChildren();
 }
@@ -1772,7 +1775,16 @@ function downloadPreview() {
   }
 }
 
-previewChoice.addEventListener("change", () => showPreviewFormat(previewChoice.value));
+previewChoice.addEventListener("change", () => {
+  const choice = previewChoice.value;
+  if (choice === "download") {
+    // An action, not a new view when the selector is visible.
+    previewChoice.value = activePreviewFormat;
+    downloadPreview();
+  } else {
+    showPreviewFormat(choice);
+  }
+});
 
 panel.addEventListener("click", async (e) => {
   const link = e.target.closest('a[href^="file:///"]');
