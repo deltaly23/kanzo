@@ -2,6 +2,7 @@ mod connect;
 mod export;
 mod home;
 mod mcp;
+mod preview;
 mod push;
 mod service;
 mod share;

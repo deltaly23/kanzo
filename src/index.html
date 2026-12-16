@@ -469,6 +469,26 @@ html:not([data-hide~="waiting"]) .card.waiting:not(:hover) { opacity: .6; }
 .dialog-window h2 { margin: 0; font-size: 17px; font-weight: 600; }
 .dialog-window p { margin: 0; color: var(--muted); line-height: 1.45; }
 .dialog-window .row { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+#file-preview {
+  box-sizing: border-box; width: min(720px, calc(100% - 24px)); max-height: 86vh;
+  max-height: 86dvh; padding: 0; overflow: auto; color: var(--text);
+  background: var(--panel); border: 1px solid var(--border); border-radius: 18px; box-shadow: var(--shadow);
+}
+#file-preview::backdrop { background: rgba(0,0,0,.48); }
+#file-preview > section { padding: clamp(14px, 4vw, 24px); }
+.file-preview-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.file-preview-head form { margin: 0; }
+.file-preview-head h2 { font-size: 17px; margin: 3px 0 0; overflow-wrap: anywhere; }
+#file-preview-label { color: var(--muted); margin: 0; font-size: 12px; font-weight: 600; }
+#file-preview-status { color: var(--muted); margin: 14px 0 0; }
+#file-preview-status.error { color: var(--danger); }
+#file-preview-body pre {
+  max-height: 58vh; max-height: 58dvh; overflow: auto; overscroll-behavior: contain;
+  box-sizing: border-box; margin: 14px 0 0; padding: 14px; border: 1px solid var(--border);
+  border-radius: 10px; background: var(--code); font: 13px/1.6 ui-monospace, monospace;
+  white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4;
+}
+#file-preview-open { margin-top: 14px; }
 #ask { width: min(420px, 100%); }
 #ask-text { color: var(--text); white-space: pre-line; }
 .settings-window {
@@ -788,6 +808,18 @@ html:not(.ready) aside { visibility: hidden; }
     <div class="results" id="search-results"></div>
   </div>
 </div>
+
+<dialog id="file-preview" aria-labelledby="file-preview-label file-preview-name">
+  <section>
+    <div class="file-preview-head">
+      <div><p id="file-preview-label">File preview</p><h2 id="file-preview-name"></h2></div>
+      <form method="dialog"><button class="btn" id="file-preview-close" autofocus>Close</button></form>
+    </div>
+    <p id="file-preview-status" role="status"></p>
+    <div id="file-preview-body"></div>
+    <button type="button" class="btn" id="file-preview-open" hidden>Open in editor</button>
+  </section>
+</dialog>
 
 <div class="offline" id="offline" hidden>Board not reachable — is kanzo running?</div>
 

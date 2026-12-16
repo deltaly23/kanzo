@@ -92,7 +92,7 @@ The board opens at http://localhost:4242. That's all the setup there is: the fir
 - **Images:** paste or drop one into a task or a comment.
 - **Move to another project:** pick it in a task's panel. Its number stays, so `api#12` becomes `web#12`. Agents move it with `project`.
 - **Links:** give a task a URL, like its pull request, and open it from its card. Agents set it with `url`.
-- **Files:** `[name](file:///path)` in a description or comment opens in your editor.
+- **Files:** `[name](file:///path)` in a description or comment opens a [browser preview](#local-file-previews) for files you share. From localhost you can also open the file in your editor.
 - **Task panel:** drag its left edge to resize it, or expand it to the whole window. Double-click the edge to reset it.
 - **Sidebar:** the panel button beside search folds it to its icons. Drag a project to reorder the list, for everyone on a shared board. A project with no open tasks can be archived from its **⋯** menu: it moves to a folded **Archived** group under the others and keeps its tasks, and agents' `list_projects` leaves it out until it has an open task again. **Restore** brings it back.
 - **App:** in Chrome or Edge, **Install app** at the bottom of the sidebar makes the board an app of its own. `⌘1`–`⌘8` pick a project, `⌘9` the last one, `⌘0` all of them. On macOS, `kanzo` then opens it instead of a tab, on the default port.
@@ -344,6 +344,33 @@ hosts = ["board.example.ts.net"]   # names a reverse proxy here serves the board
 ```
 
 These settings stay on each machine: `kanzo sync` leaves them out.
+
+### Local file previews
+
+Previews are off by default. On the computer running the board, add the **exact absolute paths** of the files you want to share to `config.toml`, then restart Kanzo:
+
+```toml
+# macOS / Linux:
+preview_files = ["/home/alex/Documents/Release notes.md"]
+# Windows (use this line instead; TOML single quotes keep backslashes literal):
+# preview_files = ['C:\Users\Alex\Documents\Release notes.md']
+```
+
+Add a Markdown link to a task description or comment, for example
+`[Release notes](file:///home/alex/Documents/Release%20notes.md)` or
+`[Release notes](file:///C:/Users/Alex/Documents/Release%20notes.md)` on Windows.
+Click it from any browser that can already reach the board. On localhost, the preview also offers **Open in editor**.
+The preview reads the current contents each time it opens; nothing is uploaded, copied to the database, or synced.
+Remove an entry and restart to stop sharing it.
+
+Supported extensions: TXT, MD, MARKDOWN, CSV, TSV, LOG, JSON, YAML, YML and TOML.
+Files must be UTF-8 (optional BOM), regular files, and at most 1 MiB. Content is shown as literal text, including Markdown.
+Linked files must not themselves be symlinks. For joined boards, configure previews on the shared board's host.
+
+**Only share files intended for everyone who can reach the board.** Kanzo has no user accounts.
+Adding a link to a task never grants permission by itself, and the browser cannot enable new files or launch an editor remotely.
+Keep the board on a trusted network, or protect it with an authenticated reverse proxy. Avoid listing files in directories
+a different local user can modify.
 
 Settings on the board:
 

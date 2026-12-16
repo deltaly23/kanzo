@@ -17,6 +17,8 @@ exclude = ["/docs", "/.github", "/.cargo", "/dist-workspace.toml", "/rustfmt.tom
 anyhow = "1.0.104"
 # Only the parts Kanzo uses: forms, logging and the other extractors stay out.
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
+cap-std = "4.0.3"
+cap-fs-ext = "4.0.3"
 clap = { version = "4.6.7", features = ["derive"] }
 dirs = "7.0.0"
 # Lists this computer's addresses for `kanzo share`; uses only libc and windows-sys, already built in.

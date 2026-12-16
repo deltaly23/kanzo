@@ -17,6 +17,7 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use crate::home::Home;
+use crate::preview;
 use crate::push::Push;
 use crate::share::{self, Change, Net};
 use crate::store::{self, Error, ImagesOf, Store, TaskPatch};
@@ -78,7 +79,7 @@ pub async fn serve(home: Home, open: bool) -> Result<()> {
     let shutdown = CancellationToken::new();
     let push = Arc::new(Push::load(&home));
     tokio::spawn(crate::push::watch(push.clone(), home.clone(), shutdown.clone()));
-    let app = router(home.clone(), guard.clone(), shutdown.clone(), push);
+    let app = router(home.clone(), guard.clone(), shutdown.clone(), push)?;
     let serve = |listener, stop: CancellationToken| {
         let app = app.clone().into_make_service_with_connect_info::<SocketAddr>();
         tokio::spawn(
@@ -177,7 +178,8 @@ async fn stop_signal() {
     }
 }
 
-fn router(home: Home, guard: Arc<Guard>, shutdown: CancellationToken, push: Arc<Push>) -> Router {
+fn router(home: Home, guard: Arc<Guard>, shutdown: CancellationToken, push: Arc<Push>) -> Result<Router> {
+    let previews = Arc::new(preview::Catalog::new(&home.config.preview_files)?);
     // A joined board sends its agents to the shared one, while its page shows both boards.
     let mut agents = Router::new();
     if home.config.mcp_http {
@@ -214,7 +216,7 @@ fn router(home: Home, guard: Arc<Guard>, shutdown: CancellationToken, push: Arc<
         .route("/api/push/pending", post(push_pending))
         .route_layer(middleware::from_fn(no_guests))
         .layer(Extension(push));
-    Router::new()
+    Ok(Router::new()
         .route("/", get(|| async { Html(INDEX) }))
         .route("/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], APP_JS) }))
         .route("/sw.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], SW_JS) }))
@@ -237,6 +239,13 @@ fn router(home: Home, guard: Arc<Guard>, shutdown: CancellationToken, push: Arc<
         )
         // The files are on this computer, whichever board the task is on.
         .route("/api/open", post(open_file).route_layer(middleware::from_fn_with_state(guard.clone(), this_computer)))
+        .route(
+            "/api/preview",
+            post(preview_file)
+                .layer::<_, std::convert::Infallible>(DefaultBodyLimit::max(16 * 1024))
+                .layer::<_, std::convert::Infallible>(Extension(previews))
+                .layer::<_, std::convert::Infallible>(middleware::map_response(no_store)),
+        )
         .route("/remote/{*path}", any(remote))
         .merge(board)
         .merge(notifications)
@@ -244,7 +253,7 @@ fn router(home: Home, guard: Arc<Guard>, shutdown: CancellationToken, push: Arc<
         .layer(Extension(guard.clone()))
         .layer(middleware::from_fn_with_state(guard, protect))
         .layer(middleware::map_response(stamp_version))
-        .with_state(Arc::new(home))
+        .with_state(Arc::new(home)))
 }
 
 /// Pages compare it with the version they loaded with, and reload after an update. Set on
@@ -1009,6 +1018,39 @@ async fn open_file(State(home): Shared, Json(o): Json<OpenFile>) -> Reply {
     Ok(Json(json!({})).into_response())
 }
 
+async fn no_store(mut response: Response) -> Response {
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn preview_file(Extension(catalog): Extension<Arc<preview::Catalog>>, Json(request): Json<OpenFile>) -> Reply {
+    // Do not queue unlimited file opens if a guest makes many preview requests.
+    static PREVIEW_READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+    let permit = PREVIEW_READS
+        .try_acquire()
+        .map_err(|_| fail(StatusCode::SERVICE_UNAVAILABLE, "Too many previews are loading. Try again."))?;
+    let result = blocking(move || {
+        let _permit = permit;
+        catalog.read(&request.path)
+    })
+    .await?;
+    match result {
+        Ok(preview) => Ok(Json(preview).into_response()),
+        Err(error) => {
+            use preview::Error::*;
+            let (status, message) = match error {
+                NotShared => (StatusCode::NOT_FOUND, "This file is not enabled for browser preview."),
+                Unavailable => (StatusCode::NOT_FOUND, "This shared file is unavailable."),
+                Unsupported => {
+                    (StatusCode::UNSUPPORTED_MEDIA_TYPE, "Only supported UTF-8 text files can be previewed.")
+                }
+                TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "This file is larger than the 1 MiB preview limit."),
+            };
+            Err(fail(status, message))
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct SyncRequest {
     #[serde(default)]
@@ -1223,7 +1265,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let hosts = hosts.iter().map(|h| h.to_string()).collect();
         let guard = Arc::new(Guard::new(port, Ipv4Addr::LOCALHOST.into(), net, hosts));
-        let mut app = router(home.clone(), guard, CancellationToken::new(), Arc::new(Push::load(home)));
+        let mut app = router(home.clone(), guard, CancellationToken::new(), Arc::new(Push::load(home))).unwrap();
         if let Some(ip) = from {
             app = app.layer(Extension(ConnectInfo(SocketAddr::new(ip, 1))));
         }
@@ -1236,6 +1278,29 @@ mod tests {
         let mut reply = String::new();
         conn.read_to_string(&mut reply).await.unwrap();
         reply.split(' ').nth(1).unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn guests_can_preview_only_configured_files_without_opening_an_editor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut home = test_home(&tmp);
+        let approved = tmp.path().join("notes.txt");
+        let private = tmp.path().join("private.txt");
+        std::fs::write(&approved, "shared").unwrap();
+        std::fs::write(&private, "private").unwrap();
+        let peer = Some("192.0.2.7".parse().unwrap());
+        let request = "POST /api/preview HTTP/1.0\r\nHost: 127.0.0.1:PORT";
+        let approved_body = json!({ "path": approved }).to_string();
+        assert_eq!(status(&home, Net::Sharing, &[], peer, request, &approved_body).await, "404");
+        home.config.preview_files = vec![approved];
+        assert_eq!(status(&home, Net::Sharing, &[], peer, request, &approved_body).await, "200");
+        assert_eq!(
+            status(&home, Net::Sharing, &[], peer, request, &json!({ "path": private }).to_string()).await,
+            "404"
+        );
+        let open = "POST /api/open HTTP/1.0\r\nHost: 127.0.0.1:PORT";
+        assert_eq!(status(&home, Net::Sharing, &[], peer, open, &approved_body).await, "403");
+        assert_eq!(status(&home, Net::Private, &[], peer, request, &approved_body).await, "403");
     }
 
     /// The status and body of `GET path` on a board for this computer.
@@ -1252,7 +1317,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let guard = Arc::new(Guard::new(port, Ipv4Addr::LOCALHOST.into(), Net::Private, Vec::new()));
-        let app = router(home.clone(), guard, shutdown, Arc::new(Push::load(home)));
+        let app = router(home.clone(), guard, shutdown, Arc::new(Push::load(home))).unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await });
         let mut conn = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         conn.write_all(format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes()).await.unwrap();
@@ -1666,7 +1731,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let guard = Arc::new(Guard::new(port, Ipv4Addr::LOCALHOST.into(), net, Vec::new()));
-        let app = router(home.clone(), guard, CancellationToken::new(), Arc::new(Push::load(home)));
+        let app = router(home.clone(), guard, CancellationToken::new(), Arc::new(Push::load(home))).unwrap();
         tokio::spawn(
             async move { axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await },
         );

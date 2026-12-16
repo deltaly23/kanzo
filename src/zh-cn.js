@@ -246,4 +246,16 @@ const ZH_CN = {
   "Cancel": "取消",
   "OK": "确定",
   "Create": "创建",
+  // File preview.
+  "File preview": "文件预览",
+  "Open in editor": "在编辑器中打开",
+  "Loading preview…": "正在加载预览…",
+  "This file is empty.": "此文件为空。",
+  "Too many previews are loading. Try again.": "同时加载的预览太多。请重试。",
+  "Invalid file link.": "文件链接无效。",
+  "Unsupported preview format.": "不支持此预览格式。",
+  "This file is not enabled for browser preview.": "未为此文件启用浏览器预览。",
+  "This shared file is unavailable.": "此共享文件不可用。",
+  "Only supported UTF-8 text files can be previewed.": "只能预览支持的 UTF-8 文本文件。",
+  "This file is larger than the 1 MiB preview limit.": "此文件超过 1 MiB 的预览上限。",
 };

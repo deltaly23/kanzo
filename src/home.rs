@@ -35,6 +35,10 @@ mcp_http = true
 # The editor that file:/// links in tasks open in, as a full path. Without it,
 # macOS uses your default text editor, and other systems can't open them.
 # editor = "/usr/local/bin/cursor"
+
+# Allow browser previews of these exact files. Anyone who can reach this board
+# can read them. Use only documents you intend to share. Restart after editing.
+# preview_files = ["/home/me/Documents/notes.md"]
 "#;
 
 const GITIGNORE: &str = "\
@@ -65,6 +69,7 @@ pub struct Config {
     pub mcp_http: bool,
     pub editor: Option<PathBuf>,
     pub hosts: Vec<String>,
+    pub preview_files: Vec<PathBuf>,
 }
 
 impl Default for Config {
@@ -76,6 +81,7 @@ impl Default for Config {
             mcp_http: true,
             editor: None,
             hosts: Vec::new(),
+            preview_files: Vec::new(),
         }
     }
 }

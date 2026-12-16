@@ -47,10 +47,11 @@ const base = (board = state.on) => board === "shared" ? "./remote" : ".";
 // Slugs are lowercase letters, digits and -, so this never matches a project.
 const PROJECT_PICK_MENU = "$task-project";
 
-async function api(method, path, body, board) {
+async function api(method, path, body, board, signal) {
   const image = body instanceof Blob;
   const res = await fetch(base(board) + "/api" + path, {
     method,
+    signal,
     headers: body ? { "Content-Type": image ? body.type : "application/json" } : {},
     body: image || !body ? body : JSON.stringify(body),
   });
@@ -702,7 +703,7 @@ document.addEventListener("mousedown", (e) => {
   if (!e.target.closest(".menu, .nav .more, #settings, #network, #network-menu, .project-pick")) closeMenu();
 });
 document.addEventListener("mousedown", (e) => {
-  if (state.task && e.button === 0 && !e.target.closest("#panel, .card, .menu, .search-dialog")) closeTask();
+  if (state.task && e.button === 0 && !e.target.closest("#panel, .card, .menu, .search-dialog, #file-preview")) closeTask();
 });
 window.addEventListener("resize", closeMenu);
 window.addEventListener("blur", closeMenu);
@@ -1599,15 +1600,71 @@ function leaveField(e) {
   else e.target.blur();
 }
 
-// A page can't open a file: link, so the board does, on the computer it runs on.
+// Preview in the browser; opening an editor stays a separate, host-only action.
+const filePreview = $("#file-preview");
+const previewBody = $("#file-preview-body");
+const previewStatus = $("#file-preview-status");
+const previewOpen = $("#file-preview-open");
+let previewRequest = null;
+let previewPath = "";
+
+const previewRenderers = new Map([
+  ["text", ({ text }) => {
+    if (typeof text !== "string") throw new Error("Unsupported preview format.");
+    return text.length ? el("pre", { tabindex: "0" }, text) : el("p", {}, tr("This file is empty."));
+  }],
+]);
+
+function setPreviewStatus(message, error = false) {
+  previewStatus.textContent = message;
+  previewStatus.classList.toggle("error", error);
+  previewStatus.hidden = !message;
+}
+
+filePreview.addEventListener("close", () => {
+  previewRequest?.abort();
+  previewRequest = null;
+  previewPath = "";
+  previewBody.replaceChildren();
+  setPreviewStatus("");
+});
+previewOpen.addEventListener("click", async () => {
+  try { await api("POST", "/open", { path: previewPath }, "local"); }
+  catch (err) { if (filePreview.open) setPreviewStatus(tr(err.message), true); }
+});
+
 panel.addEventListener("click", async (e) => {
   const link = e.target.closest('a[href^="file:///"]');
   if (!link) return;
   e.preventDefault();
+  let path;
+  try { path = decodeURIComponent(link.getAttribute("href").slice(7)).replace(/^\/([a-zA-Z]:)/, "$1"); }
+  catch { toast(tr("Invalid file link.")); return; }
+
+  // On a joined board the preview belongs to the server that holds the task, not this browser.
+  const board = state.on;
+  previewPath = path;
+  previewOpen.hidden = !/^(localhost|127\.0\.0\.1|\[::1\])$/i.test(location.hostname);
+  previewBody.replaceChildren();
+  $("#file-preview-label").textContent = tr("File preview");
+  $("#file-preview-name").textContent = path.split(/[\\/]/).pop() || tr("File preview");
+  $("#file-preview-close").textContent = tr("Close");
+  previewOpen.textContent = tr("Open in editor");
+  setPreviewStatus(tr("Loading preview…"));
+  filePreview.showModal();
+  const request = new AbortController();
+  previewRequest = request;
   try {
-    const path = decodeURIComponent(link.getAttribute("href").slice(7)).replace(/^\/([a-zA-Z]:)/, "$1");
-    await api("POST", "/open", { path }, "local");
-  } catch (err) { toast(err.message); }
+    const preview = await api("POST", "/preview", { path }, board, request.signal);
+    if (!filePreview.open || previewRequest !== request) return;
+    const render = previewRenderers.get(preview.kind);
+    if (!render || typeof preview.name !== "string") throw new Error("Unsupported preview format.");
+    $("#file-preview-name").textContent = preview.name;
+    previewBody.replaceChildren(render(preview));
+    setPreviewStatus("");
+  } catch (err) {
+    if (filePreview.open && previewRequest === request) setPreviewStatus(tr(err.message), true);
+  }
 });
 
 // "" is the default width. A drag saves and refits only when it ends: browsers send one move a frame.
@@ -1935,7 +1992,7 @@ $("#search").addEventListener("keydown", (e) => {
 
 document.addEventListener("keydown", (e) => {
   // The board waits behind a question, as it would behind confirm().
-  if (!$("#ask-dialog").hidden) return;
+  if (filePreview.open || !$("#ask-dialog").hidden) return;
   const typing = e.target.closest("input, textarea, select");
   const plain = !typing && !e.metaKey && !e.ctrlKey;
   if (e.key === "Escape" && state.menu) {
