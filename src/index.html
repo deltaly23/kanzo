@@ -475,6 +475,31 @@ html:not([data-hide~="waiting"]) .card.waiting:not(:hover) { opacity: .6; }
   background: var(--panel); border: 1px solid var(--border); border-radius: 18px; box-shadow: var(--shadow);
 }
 #file-preview::backdrop { background: rgba(0,0,0,.48); }
+@media (prefers-reduced-motion: no-preference) {
+  @supports (transition-behavior: allow-discrete) and (overlay: auto) {
+    #file-preview {
+      opacity: 0; transform: translateY(6px) scale(.985); pointer-events: none;
+      transition: opacity 160ms ease, transform 160ms ease, display 160ms allow-discrete, overlay 160ms allow-discrete;
+    }
+    #file-preview[open] { opacity: 1; transform: none; pointer-events: auto; }
+    #file-preview::backdrop {
+      background: transparent;
+      transition: background-color 160ms ease, display 160ms allow-discrete, overlay 160ms allow-discrete;
+    }
+    #file-preview[open]::backdrop { background: rgba(0,0,0,.48); }
+    @starting-style {
+      #file-preview[open] { opacity: 0; transform: translateY(6px) scale(.985); }
+      #file-preview[open]::backdrop { background: transparent; }
+    }
+  }
+  @supports not ((transition-behavior: allow-discrete) and (overlay: auto)) {
+    #file-preview[open] { animation: file-preview-enter 160ms ease-out; }
+    @keyframes file-preview-enter {
+      from { opacity: 0; transform: translateY(6px) scale(.985); }
+      to { opacity: 1; transform: none; }
+    }
+  }
+}
 #file-preview > section { padding: clamp(14px, 4vw, 24px); }
 .file-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .file-preview-head h2 { flex: 1; min-width: 0; font-size: 17px; margin: 0; overflow-wrap: anywhere; }

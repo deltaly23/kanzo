@@ -1715,11 +1715,20 @@ filePreview.addEventListener("click", (e) => {
 });
 filePreview.addEventListener("close", () => {
   if (filePreview.open) return;
-  previewRequest?.abort();
-  previewRequest = null;
+  const closingRequest = previewRequest;
+  closingRequest?.abort();
   previewPath = "";
-  resetPreviewChoices();
-  setPreviewStatus("");
+  const clear = () => {
+    if (filePreview.open || previewRequest !== closingRequest) return;
+    previewRequest = null;
+    resetPreviewChoices();
+    setPreviewStatus("");
+  };
+  // Keep the document visible while the native dialog fades out. Do not clear
+  // a new preview if the old transition is cancelled by reopening the dialog.
+  const fade = filePreview.getAnimations?.().find((animation) => animation.transitionProperty === "opacity");
+  if (fade) fade.finished.then(clear, clear);
+  else clear();
 });
 previewOpen.addEventListener("click", async () => {
   try { await api("POST", "/open", { path: previewPath }, "local"); }
