@@ -8,15 +8,23 @@ use anyhow::{Context, Result, ensure};
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, File, Metadata, OpenOptions};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
 use serde::Serialize;
 
 /// Limit memory, JSON expansion and DOM work. Don't read a partial Unicode document.
 const MAX_TEXT: usize = 1024 * 1024;
+// Formatted previews are optional: large documents can still open as source.
+const MAX_MARKDOWN_SOURCE: usize = 256 * 1024;
+const MAX_MARKDOWN_HTML: usize = 512 * 1024;
 
 #[derive(Debug, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Preview {
-    Text { name: String, text: String },
+pub struct Preview {
+    kind: Format,
+    name: String,
+    text: String,
+    utf8_bom: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    html: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -176,39 +184,62 @@ fn valid_component(name: &str) -> bool {
     true
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 enum Format {
     Text,
+    Markdown,
 }
 
 impl Format {
     fn for_path(path: &Path) -> Option<Self> {
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
         match ext.as_str() {
-            "txt" | "md" | "markdown" | "csv" | "tsv" | "log" | "json" | "yaml" | "yml" | "toml" => Some(Self::Text),
+            "md" | "markdown" => Some(Self::Markdown),
+            "txt" | "csv" | "tsv" | "log" | "json" | "yaml" | "yml" | "toml" => Some(Self::Text),
             _ => None,
         }
     }
 
     fn render(self, name: String, file: File, len: u64) -> Result<Preview, Error> {
-        match self {
-            Self::Text => {
-                if len > MAX_TEXT as u64 {
-                    return Err(Error::TooLarge);
-                }
-                let mut bytes = Vec::new();
-                file.take(MAX_TEXT as u64 + 1).read_to_end(&mut bytes).map_err(|_| Error::Unavailable)?;
-                if bytes.len() > MAX_TEXT {
-                    return Err(Error::TooLarge);
-                }
-                let text = String::from_utf8(bytes).map_err(|_| Error::Unsupported)?;
-                let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-                if text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) {
-                    return Err(Error::Unsupported);
-                }
-                Ok(Preview::Text { name, text: text.to_owned() })
-            }
+        if len > MAX_TEXT as u64 {
+            return Err(Error::TooLarge);
         }
+        let mut bytes = Vec::new();
+        file.take(MAX_TEXT as u64 + 1).read_to_end(&mut bytes).map_err(|_| Error::Unavailable)?;
+        if bytes.len() > MAX_TEXT {
+            return Err(Error::TooLarge);
+        }
+        let text = String::from_utf8(bytes).map_err(|_| Error::Unsupported)?;
+        let utf8_bom = text.starts_with('\u{feff}');
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        if text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) {
+            return Err(Error::Unsupported);
+        }
+        let html = match self {
+            Self::Text => None,
+            Self::Markdown => render_markdown(text),
+        };
+        Ok(Preview { kind: self, name, text: text.to_owned(), utf8_bom, html })
     }
+}
+
+fn render_markdown(text: &str) -> Option<String> {
+    if text.len() > MAX_MARKDOWN_SOURCE || text.trim().is_empty() {
+        return None;
+    }
+
+    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let events = Parser::new_ext(text, options).filter_map(|event| match event {
+        // Escape literal HTML. Keep the labels of links and images, without activating
+        // navigation, loading remote images, or requesting other files from the host.
+        Event::Html(raw) | Event::InlineHtml(raw) => Some(Event::Text(raw)),
+        Event::Start(Tag::Link { .. } | Tag::Image { .. }) | Event::End(TagEnd::Link | TagEnd::Image) => None,
+        _ => Some(event),
+    });
+    let mut output = String::new();
+    html::push_html(&mut output, events);
+    (!output.trim().is_empty() && output.len() <= MAX_MARKDOWN_HTML).then_some(output)
 }
 
 #[cfg(test)]
@@ -226,11 +257,11 @@ mod tests {
         assert_eq!(Catalog::new(&[], &[]).unwrap().read(&allowed).unwrap_err(), Error::NotShared);
         let catalog = Catalog::new(std::slice::from_ref(&allowed), &[]).unwrap();
         assert_eq!(catalog.read(&not_allowed).unwrap_err(), Error::NotShared);
-        let Preview::Text { name, text } = catalog.read(&allowed).unwrap();
+        let Preview { name, text, .. } = catalog.read(&allowed).unwrap();
         assert_eq!(name, "shared note.TXT");
         assert_eq!(text, "shared");
         fs::write(&allowed, "updated").unwrap();
-        let Preview::Text { text, .. } = catalog.read(&allowed).unwrap();
+        let Preview { text, .. } = catalog.read(&allowed).unwrap();
         assert_eq!(text, "updated");
     }
 
@@ -240,11 +271,12 @@ mod tests {
         let path = tmp.path().join("notes.txt");
         let unsupported = tmp.path().join("notes.pdf");
         let catalog = Catalog::new(&[path.clone(), unsupported.clone()], &[]).unwrap();
-        fs::write(&path, "\u{feff}Café\n<script>plain</script>").unwrap();
-        let Preview::Text { text, .. } = catalog.read(&path).unwrap();
-        assert_eq!(text, "Café\n<script>plain</script>");
+        fs::write(&path, "\u{feff}Café\r\n<b>plain</b>").unwrap();
+        let Preview { text, utf8_bom, .. } = catalog.read(&path).unwrap();
+        assert_eq!(text, "Café\r\n<b>plain</b>");
+        assert!(utf8_bom);
         fs::write(&path, []).unwrap();
-        let Preview::Text { text, .. } = catalog.read(&path).unwrap();
+        let Preview { text, .. } = catalog.read(&path).unwrap();
         assert!(text.is_empty());
         for bytes in [&[0, 65][..], &[0xff, 0xfe][..]] {
             fs::write(&path, bytes).unwrap();
@@ -253,6 +285,49 @@ mod tests {
         fs::write(&path, vec![b'x'; MAX_TEXT + 1]).unwrap();
         assert_eq!(catalog.read(&path).unwrap_err(), Error::TooLarge);
         assert_eq!(catalog.read(&unsupported).unwrap_err(), Error::Unsupported);
+    }
+
+    #[test]
+    fn markdown_keeps_the_source_and_formats_common_elements_without_loading_resources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("notes.MARKDOWN");
+        let text = "# Café\n\n- **one**\n- ~~two~~\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n\
+                    ```rs\nlet x = 1;\n```\n\n<b>literal</b> [linked text](other.md) ![cover image](cover.png)";
+        fs::write(&path, text).unwrap();
+        let preview = Catalog::new(std::slice::from_ref(&path), &[]).unwrap().read(&path).unwrap();
+        assert_eq!(preview.kind, Format::Markdown);
+        assert_eq!(preview.text, text);
+        let output = preview.html.unwrap();
+        for expected in [
+            "<h1>Café</h1>",
+            "<ul>",
+            "<strong>one</strong>",
+            "<del>two</del>",
+            "<table>",
+            "<pre><code",
+            "&lt;b&gt;literal&lt;/b&gt;",
+            "linked text",
+            "cover image",
+        ] {
+            assert!(output.contains(expected), "{expected} missing from {output}");
+        }
+        for disallowed in ["<b>", "<a ", "<img ", "other.md", "cover.png"] {
+            assert!(!output.contains(disallowed), "{disallowed} in {output}");
+        }
+    }
+
+    #[test]
+    fn large_markdown_falls_back_to_the_complete_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("large.md");
+        let content = "# Keep the source\n".repeat(MAX_MARKDOWN_SOURCE / 10);
+        fs::write(&path, &content).unwrap();
+        let preview = Catalog::new(std::slice::from_ref(&path), &[]).unwrap().read(&path).unwrap();
+        let response = serde_json::to_value(preview).unwrap();
+        assert_eq!(response["kind"], "markdown");
+        assert_eq!(response["text"], content);
+        assert!(response.get("html").is_none());
+        assert!(render_markdown(" \n").is_none());
     }
 
     #[test]
@@ -267,7 +342,7 @@ mod tests {
         for folder in [&root, &nested] {
             let file = folder.join("café.txt");
             fs::write(&file, "Olá").unwrap();
-            let Preview::Text { text, .. } = catalog.read(&file).unwrap();
+            let Preview { text, .. } = catalog.read(&file).unwrap();
             assert_eq!(text, "Olá");
         }
         let other = tmp.path().join("shared-private");

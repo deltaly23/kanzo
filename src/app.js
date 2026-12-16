@@ -1605,14 +1605,86 @@ const filePreview = $("#file-preview");
 const previewBody = $("#file-preview-body");
 const previewStatus = $("#file-preview-status");
 const previewOpen = $("#file-preview-open");
+const previewDownload = $("#file-preview-download");
 let previewRequest = null;
 let previewPath = "";
+let previewData = null;
+
+function renderPlainPreview({ text }) {
+  if (typeof text !== "string") throw new Error("Unsupported preview format.");
+  return text.length ? el("pre", { class: "file-preview-text", tabindex: "0" }, text)
+    : el("p", {}, tr("This file is empty."));
+}
+
+const markdownPreviewTags = new Set([
+  "p", "h1", "h2", "h3", "h4", "h5", "h6", "em", "strong", "del", "blockquote", "pre", "code",
+  "ul", "ol", "li", "input", "table", "thead", "tbody", "tr", "th", "td", "hr", "br",
+]);
+
+function copyMarkdownPreview(source, target, budget, depth = 0) {
+  if (depth > 64) return false;
+  for (const node of source.childNodes) {
+    if (--budget.remaining < 0) return false;
+    if (node.nodeType === Node.TEXT_NODE) {
+      target.append(document.createTextNode(node.data));
+      continue;
+    }
+    const tag = node.localName;
+    if (node.namespaceURI !== "http://www.w3.org/1999/xhtml" || !markdownPreviewTags.has(tag)) return false;
+    const element = document.createElement(tag);
+    // Attributes come from fixed values or strict allowlists, never from a live fragment.
+    if (tag === "input") {
+      element.type = "checkbox";
+      element.disabled = true;
+      element.checked = node.hasAttribute("checked");
+    } else if (tag === "ol") {
+      const start = node.getAttribute("start");
+      if (start !== null && /^[0-9]{1,9}$/.test(start)) element.setAttribute("start", start);
+    } else if (tag === "td" || tag === "th") {
+      if (["left", "right", "center"].includes(node.style.textAlign)) element.style.textAlign = node.style.textAlign;
+    }
+    if (!copyMarkdownPreview(node, element, budget, depth + 1)) return false;
+    target.append(element);
+  }
+  return true;
+}
+
+function renderMarkdownPreview(preview) {
+  const source = renderPlainPreview(preview);
+  if (typeof preview.html !== "string" || !preview.html.trim() || preview.html.length > 512 * 1024) return source;
+
+  // The joined board can be another server. Parse in an inert template and
+  // rebuild just the elements we support before adding anything to the page.
+  const formatted = el("article", { class: "md file-preview-markdown" });
+  try {
+    const template = document.createElement("template");
+    template.innerHTML = preview.html;
+    if (!copyMarkdownPreview(template.content, formatted, { remaining: 20000 })) return source;
+  } catch {
+    return source;
+  }
+  for (const table of formatted.querySelectorAll("table")) {
+    const scroll = el("div", { class: "table", tabindex: "0" });
+    table.before(scroll);
+    scroll.append(table);
+  }
+  const toggle = el("button", {
+    class: "btn file-preview-toggle", type: "button", "aria-controls": "file-preview-document",
+    "aria-pressed": "false",
+  }, tr("Plain text"));
+  source.hidden = true;
+  toggle.addEventListener("click", () => {
+    const showSource = source.hidden;
+    source.hidden = !showSource;
+    formatted.hidden = showSource;
+    toggle.setAttribute("aria-pressed", String(showSource));
+  });
+  return el("div", {}, toggle, el("div", { id: "file-preview-document" }, formatted, source));
+}
 
 const previewRenderers = new Map([
-  ["text", ({ text }) => {
-    if (typeof text !== "string") throw new Error("Unsupported preview format.");
-    return text.length ? el("pre", { tabindex: "0" }, text) : el("p", {}, tr("This file is empty."));
-  }],
+  ["text", renderPlainPreview],
+  ["markdown", renderMarkdownPreview],
 ]);
 
 function setPreviewStatus(message, error = false) {
@@ -1625,12 +1697,30 @@ filePreview.addEventListener("close", () => {
   previewRequest?.abort();
   previewRequest = null;
   previewPath = "";
+  previewData = null;
+  previewDownload.hidden = true;
   previewBody.replaceChildren();
   setPreviewStatus("");
 });
 previewOpen.addEventListener("click", async () => {
   try { await api("POST", "/open", { path: previewPath }, "local"); }
   catch (err) { if (filePreview.open) setPreviewStatus(tr(err.message), true); }
+});
+
+previewDownload.addEventListener("click", () => {
+  if (!previewData) return;
+  const { name, text, utf8_bom: bom } = previewData;
+  // Download the same approved bytes the user previewed, not the rendered HTML.
+  const blob = new Blob([bom === true ? "\uFEFF" : "", text], { type: "application/octet-stream" });
+  const url = URL.createObjectURL(blob);
+  const link = el("a", { href: url, download: name, hidden: true });
+  filePreview.append(link);
+  try { link.click(); }
+  finally {
+    link.remove();
+    // Let the browser consume the URL before releasing it.
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  }
 });
 
 panel.addEventListener("click", async (e) => {
@@ -1644,12 +1734,15 @@ panel.addEventListener("click", async (e) => {
   // On a joined board the preview belongs to the server that holds the task, not this browser.
   const board = state.on;
   previewPath = path;
+  previewData = null;
+  previewDownload.hidden = true;
   previewOpen.hidden = !/^(localhost|127\.0\.0\.1|\[::1\])$/i.test(location.hostname);
   previewBody.replaceChildren();
   $("#file-preview-label").textContent = tr("File preview");
   $("#file-preview-name").textContent = path.split(/[\\/]/).pop() || tr("File preview");
   $("#file-preview-close").textContent = tr("Close");
   previewOpen.textContent = tr("Open in editor");
+  previewDownload.textContent = tr("Download file");
   setPreviewStatus(tr("Loading preview…"));
   filePreview.showModal();
   const request = new AbortController();
@@ -1661,7 +1754,10 @@ panel.addEventListener("click", async (e) => {
     if (!render || typeof preview.name !== "string") throw new Error("Unsupported preview format.");
     $("#file-preview-name").textContent = preview.name;
     previewBody.replaceChildren(render(preview));
-    setPreviewStatus("");
+    previewData = preview;
+    previewDownload.hidden = false;
+    setPreviewStatus(preview.kind === "markdown" && !previewBody.querySelector(".file-preview-markdown") && preview.text.trim()
+      ? tr("Markdown formatting unavailable. Showing plain text.") : "");
   } catch (err) {
     if (filePreview.open && previewRequest === request) setPreviewStatus(tr(err.message), true);
   }
