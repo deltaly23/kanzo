@@ -39,6 +39,9 @@ mcp_http = true
 # Allow browser previews of these exact files. Anyone who can reach this board
 # can read them. Use only documents you intend to share. Restart after editing.
 # preview_files = ["/home/me/Documents/notes.md"]
+# Share all supported text files in these dedicated folders, including subfolders.
+# New files inside them are available without a restart. Keep private files elsewhere.
+# preview_dirs = ["/home/me/Documents/Kanzo"]
 "#;
 
 const GITIGNORE: &str = "\
@@ -70,6 +73,7 @@ pub struct Config {
     pub editor: Option<PathBuf>,
     pub hosts: Vec<String>,
     pub preview_files: Vec<PathBuf>,
+    pub preview_dirs: Vec<PathBuf>,
 }
 
 impl Default for Config {
@@ -82,6 +86,7 @@ impl Default for Config {
             editor: None,
             hosts: Vec::new(),
             preview_files: Vec::new(),
+            preview_dirs: Vec::new(),
         }
     }
 }

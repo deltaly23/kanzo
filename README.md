@@ -347,13 +347,15 @@ These settings stay on each machine: `kanzo sync` leaves them out.
 
 ### Local file previews
 
-Previews are off by default. On the computer running the board, add the **exact absolute paths** of the files you want to share to `config.toml`, then restart Kanzo:
+Previews are off by default. On the computer running the board, use absolute paths in `config.toml` to share individual files or dedicated folders, then restart Kanzo:
 
 ```toml
 # macOS / Linux:
 preview_files = ["/home/alex/Documents/Release notes.md"]
-# Windows (use this line instead; TOML single quotes keep backslashes literal):
+preview_dirs = ["/home/alex/Documents/Kanzo"]
+# Windows (use these lines instead; TOML single quotes keep backslashes literal):
 # preview_files = ['C:\Users\Alex\Documents\Release notes.md']
+# preview_dirs = ['C:\Users\Alex\Documents\Kanzo']
 ```
 
 Add a Markdown link to a task description or comment, for example
@@ -361,16 +363,20 @@ Add a Markdown link to a task description or comment, for example
 `[Release notes](file:///C:/Users/Alex/Documents/Release%20notes.md)` on Windows.
 Click it from any browser that can already reach the board. On localhost, the preview also offers **Open in editor**.
 The preview reads the current contents each time it opens; nothing is uploaded, copied to the database, or synced.
-Remove an entry and restart to stop sharing it.
+With `preview_dirs`, supported files in all subfolders are included by default. New or removed files under
+an approved folder take effect without a restart. Existing folders must be present when Kanzo starts.
+Restart to change `preview_files` or `preview_dirs`. Removing an entry stops sharing it unless the path is still covered by another entry.
 
 Supported extensions: TXT, MD, MARKDOWN, CSV, TSV, LOG, JSON, YAML, YML and TOML.
 Files must be UTF-8 (optional BOM), regular files, and at most 1 MiB. Content is shown as literal text, including Markdown.
-Linked files must not themselves be symlinks. For joined boards, configure previews on the shared board's host.
+Links to symlinked files or subfolders are blocked, and dot-prefixed entries inside shared folders are skipped.
+For joined boards, configure previews on the shared board's host.
 
 **Only share files intended for everyone who can reach the board.** Kanzo has no user accounts.
 Adding a link to a task never grants permission by itself, and the browser cannot enable new files or launch an editor remotely.
-Keep the board on a trusted network, or protect it with an authenticated reverse proxy. Avoid listing files in directories
-a different local user can modify.
+Use a dedicated share folder, not your whole home directory or a folder that might contain private files.
+Keep the board on a trusted network, or protect it with an authenticated reverse proxy. Share only files
+and folders whose contents are controlled by trusted local users.
 
 Settings on the board:
 

@@ -1,13 +1,13 @@
 //! Local preview policy lives here, independently of HTTP and browser rendering.
 use std::collections::HashMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
-use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
+use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::ambient_authority;
-use cap_std::fs::{Dir, File, OpenOptions};
+use cap_std::fs::{Dir, File, Metadata, OpenOptions};
 use serde::Serialize;
 
 /// Limit memory, JSON expansion and DOM work. Don't read a partial Unicode document.
@@ -27,10 +27,12 @@ pub enum Error {
     TooLarge,
 }
 
-/// Request paths only look up a configured entry; nothing supplied by the browser reaches
-/// the filesystem. Pin the parent directory, then open the configured leaf without following
-/// symlinks. Replacements by normal editor saves are visible without reopening the directory.
-pub struct Catalog(HashMap<PathBuf, Entry>);
+/// Exact paths resolve only to configured entries. Recursive scopes open requested files
+/// relative to pinned directory handles, with no symlinks at any requested component.
+pub struct Catalog {
+    files: HashMap<PathBuf, Entry>,
+    dirs: Vec<(PathBuf, Dir)>,
+}
 
 struct Entry {
     dir: Dir,
@@ -38,41 +40,108 @@ struct Entry {
 }
 
 impl Catalog {
-    pub fn new(paths: &[PathBuf]) -> Result<Self> {
-        let mut entries = HashMap::new();
-        for path in paths {
-            ensure!(local_absolute(path), "preview_files expects a local absolute file path: {}", path.display());
-            let name = path
-                .file_name()
-                .filter(|name| valid_leaf(name.to_str().unwrap_or_default()))
-                .with_context(|| format!("invalid file name in preview_files: {}", path.display()))?;
-            let parent = path.parent().context("preview_files entry has no parent")?;
-            let dir = Dir::open_ambient_dir(parent, ambient_authority())
-                .with_context(|| format!("cannot open preview_files directory {}", parent.display()))?;
-            entries.insert(path.clone(), Entry { dir, leaf: name.to_os_string() });
-        }
-        Ok(Self(entries))
+    pub fn new(files: &[PathBuf], dirs: &[PathBuf]) -> Result<Self> {
+        let files = files
+            .iter()
+            .map(|path| Ok((path.clone(), configured_entry(path, "preview_files")?)))
+            .collect::<Result<_>>()?;
+        let dirs = dirs
+            .iter()
+            .map(|path| {
+                let entry = configured_entry(path, "preview_dirs")?;
+                let root = open_subdir(&entry.dir, &entry.leaf)
+                    .with_context(|| format!("cannot open preview_dirs folder {}", path.display()))?;
+                Ok((path.clone(), root))
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self { files, dirs })
     }
 
     pub fn read(&self, path: &Path) -> Result<Preview, Error> {
-        let entry = self.0.get(path).ok_or(Error::NotShared)?;
-        let path = Path::new(&entry.leaf);
-        let format = Format::for_path(path).ok_or(Error::Unsupported)?;
-        let mut options = OpenOptions::new();
-        options.read(true).follow(FollowSymlinks::No);
-        #[cfg(unix)]
-        {
-            // If a local process replaces the entry with a pipe, opening it must not block.
-            use cap_std::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NONBLOCK);
+        if !local_absolute(path) {
+            return Err(Error::NotShared);
         }
-        let file = entry.dir.open_with(path, &options).map_err(|_| Error::Unavailable)?;
-        let metadata = file.metadata().map_err(|_| Error::Unavailable)?;
-        if !metadata.is_file() {
-            return Err(Error::Unavailable);
+        if let Some(entry) = self.files.get(path) {
+            return read_file(&entry.dir, &entry.leaf);
         }
-        format.render(entry.leaf.to_string_lossy().into_owned(), file, metadata.len())
+
+        // Match components, never string prefixes. A more specific approved scope wins.
+        let (_, root, relative) = self
+            .dirs
+            .iter()
+            .filter_map(|(scope, dir)| path.strip_prefix(scope).ok().map(|rel| (scope, dir, rel)))
+            .max_by_key(|(scope, _, _)| scope.components().count())
+            .ok_or(Error::NotShared)?;
+        let leaf = relative.file_name().ok_or(Error::NotShared)?;
+        if !relative.components().all(|c| {
+            matches!(c, Component::Normal(name)
+            if name.to_str().is_some_and(valid_component))
+        }) {
+            return Err(Error::NotShared);
+        }
+
+        // Walk without following symlinks. A rename between checking and opening cannot
+        // substitute an unchecked component, since each open is relative to the last handle.
+        let mut parent = None;
+        for component in relative.parent().ok_or(Error::NotShared)?.components() {
+            parent = Some(
+                open_subdir(parent.as_ref().unwrap_or(root), component.as_os_str()).map_err(|_| Error::Unavailable)?,
+            );
+        }
+        read_file(parent.as_ref().unwrap_or(root), leaf)
     }
+}
+
+fn configured_entry(path: &Path, setting: &str) -> Result<Entry> {
+    ensure!(local_absolute(path), "{setting} expects a local absolute path: {}", path.display());
+    let name = path
+        .file_name()
+        .filter(|name| name.to_str().is_some_and(valid_component))
+        .with_context(|| format!("invalid path in {setting}: {}", path.display()))?;
+    let parent = path.parent().context("preview entry has no parent")?;
+    let dir = Dir::open_ambient_dir(parent, ambient_authority())
+        .with_context(|| format!("cannot open {setting} parent folder {}", parent.display()))?;
+    Ok(Entry { dir, leaf: name.to_os_string() })
+}
+
+fn open_subdir(dir: &Dir, name: &OsStr) -> std::io::Result<Dir> {
+    let sub = dir.open_dir_nofollow(name)?;
+    if !ordinary(&sub.dir_metadata()?) {
+        return Err(std::io::Error::other("preview directories cannot be links"));
+    }
+    Ok(sub)
+}
+
+fn ordinary(metadata: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use cap_std::fs::MetadataExt;
+        // FILE_ATTRIBUTE_REPARSE_POINT also covers Windows junctions and mount points.
+        !metadata.is_symlink() && metadata.file_attributes() & 0x400 == 0
+    }
+    #[cfg(not(windows))]
+    {
+        !metadata.is_symlink()
+    }
+}
+
+fn read_file(dir: &Dir, name: &OsStr) -> Result<Preview, Error> {
+    let path = Path::new(name);
+    let format = Format::for_path(path).ok_or(Error::Unsupported)?;
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No);
+    #[cfg(unix)]
+    {
+        // If a local process replaces the entry with a pipe, opening it must not block.
+        use cap_std::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = dir.open_with(path, &options).map_err(|_| Error::Unavailable)?;
+    let metadata = file.metadata().map_err(|_| Error::Unavailable)?;
+    if !metadata.is_file() || !ordinary(&metadata) {
+        return Err(Error::Unavailable);
+    }
+    format.render(name.to_string_lossy().into_owned(), file, metadata.len())
 }
 
 fn local_absolute(path: &Path) -> bool {
@@ -84,7 +153,7 @@ fn local_absolute(path: &Path) -> bool {
     path.is_absolute() && !path.components().any(|c| matches!(c, Component::ParentDir))
 }
 
-fn valid_leaf(name: &str) -> bool {
+fn valid_component(name: &str) -> bool {
     if name.is_empty() || name.starts_with('.') || name.chars().any(char::is_control) {
         return false;
     }
@@ -154,8 +223,8 @@ mod tests {
         let not_allowed = tmp.path().join("private.txt");
         fs::write(&allowed, "shared").unwrap();
         fs::write(&not_allowed, "private").unwrap();
-        assert_eq!(Catalog::new(&[]).unwrap().read(&allowed).unwrap_err(), Error::NotShared);
-        let catalog = Catalog::new(std::slice::from_ref(&allowed)).unwrap();
+        assert_eq!(Catalog::new(&[], &[]).unwrap().read(&allowed).unwrap_err(), Error::NotShared);
+        let catalog = Catalog::new(std::slice::from_ref(&allowed), &[]).unwrap();
         assert_eq!(catalog.read(&not_allowed).unwrap_err(), Error::NotShared);
         let Preview::Text { name, text } = catalog.read(&allowed).unwrap();
         assert_eq!(name, "shared note.TXT");
@@ -170,7 +239,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("notes.txt");
         let unsupported = tmp.path().join("notes.pdf");
-        let catalog = Catalog::new(&[path.clone(), unsupported.clone()]).unwrap();
+        let catalog = Catalog::new(&[path.clone(), unsupported.clone()], &[]).unwrap();
         fs::write(&path, "\u{feff}Café\n<script>plain</script>").unwrap();
         let Preview::Text { text, .. } = catalog.read(&path).unwrap();
         assert_eq!(text, "Café\n<script>plain</script>");
@@ -186,6 +255,54 @@ mod tests {
         assert_eq!(catalog.read(&unsupported).unwrap_err(), Error::Unsupported);
     }
 
+    #[test]
+    fn a_folder_approves_new_text_files_at_any_depth_and_nothing_outside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("shared");
+        fs::create_dir(&root).unwrap();
+        let exact = tmp.path().join("one.txt");
+        let catalog = Catalog::new(std::slice::from_ref(&exact), std::slice::from_ref(&root)).unwrap();
+        let nested = root.join("new").join("deep");
+        fs::create_dir_all(&nested).unwrap();
+        for folder in [&root, &nested] {
+            let file = folder.join("café.txt");
+            fs::write(&file, "Olá").unwrap();
+            let Preview::Text { text, .. } = catalog.read(&file).unwrap();
+            assert_eq!(text, "Olá");
+        }
+        let other = tmp.path().join("shared-private");
+        fs::create_dir(&other).unwrap();
+        let private = other.join("notes.txt");
+        fs::write(&private, "private").unwrap();
+        assert_eq!(catalog.read(&private).unwrap_err(), Error::NotShared);
+        fs::write(&exact, "explicitly shared").unwrap();
+        assert!(catalog.read(&exact).is_ok());
+
+        let hidden = root.join(".internal");
+        fs::create_dir(&hidden).unwrap();
+        fs::write(hidden.join("notes.txt"), "private").unwrap();
+        assert_eq!(catalog.read(&hidden.join("notes.txt")).unwrap_err(), Error::NotShared);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shared_folder_does_not_follow_linked_subfolders_or_files() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("shared");
+        let other = tmp.path().join("outside");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&other).unwrap();
+        let file = other.join("notes.txt");
+        fs::write(&file, "private").unwrap();
+        symlink(&other, root.join("shortcut")).unwrap();
+        symlink(&file, root.join("shortcut.txt")).unwrap();
+        let catalog = Catalog::new(&[], std::slice::from_ref(&root)).unwrap();
+        assert_eq!(catalog.read(&root.join("shortcut/notes.txt")).unwrap_err(), Error::Unavailable);
+        assert_eq!(catalog.read(&root.join("shortcut.txt")).unwrap_err(), Error::Unavailable);
+        assert!(Catalog::new(&[], &[root.join("shortcut")]).is_err());
+    }
+
     #[cfg(unix)]
     #[test]
     fn configured_entry_cannot_follow_a_symlink_or_open_a_directory() {
@@ -194,7 +311,7 @@ mod tests {
         let path = tmp.path().join("notes.txt");
         let private = tmp.path().join("private.txt");
         fs::write(&private, "private").unwrap();
-        let catalog = Catalog::new(std::slice::from_ref(&path)).unwrap();
+        let catalog = Catalog::new(std::slice::from_ref(&path), &[]).unwrap();
         symlink(&private, &path).unwrap();
         assert_eq!(catalog.read(&path).unwrap_err(), Error::Unavailable);
         fs::remove_file(&path).unwrap();

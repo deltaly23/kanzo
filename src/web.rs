@@ -179,7 +179,7 @@ async fn stop_signal() {
 }
 
 fn router(home: Home, guard: Arc<Guard>, shutdown: CancellationToken, push: Arc<Push>) -> Result<Router> {
-    let previews = Arc::new(preview::Catalog::new(&home.config.preview_files)?);
+    let previews = Arc::new(preview::Catalog::new(&home.config.preview_files, &home.config.preview_dirs)?);
     // A joined board sends its agents to the shared one, while its page shows both boards.
     let mut agents = Router::new();
     if home.config.mcp_http {
@@ -1298,6 +1298,13 @@ mod tests {
             status(&home, Net::Sharing, &[], peer, request, &json!({ "path": private }).to_string()).await,
             "404"
         );
+        let shared = tmp.path().join("shared");
+        let nested = shared.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        let note = nested.join("notes.md");
+        std::fs::write(&note, "nested text").unwrap();
+        home.config.preview_dirs = vec![shared];
+        assert_eq!(status(&home, Net::Sharing, &[], peer, request, &json!({ "path": note }).to_string()).await, "200");
         let open = "POST /api/open HTTP/1.0\r\nHost: 127.0.0.1:PORT";
         assert_eq!(status(&home, Net::Sharing, &[], peer, open, &approved_body).await, "403");
         assert_eq!(status(&home, Net::Private, &[], peer, request, &approved_body).await, "403");
