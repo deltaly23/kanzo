@@ -1605,7 +1605,9 @@ const filePreview = $("#file-preview");
 const previewBody = $("#file-preview-body");
 const previewStatus = $("#file-preview-status");
 const previewOpen = $("#file-preview-open");
-const previewDownload = $("#file-preview-download");
+const previewChoice = $("#file-preview-choice");
+const previewFormats = new Map();
+let currentPreviewFormat = "";
 let previewRequest = null;
 let previewPath = "";
 let previewData = null;
@@ -1650,8 +1652,7 @@ function copyMarkdownPreview(source, target, budget, depth = 0) {
 }
 
 function renderMarkdownPreview(preview) {
-  const source = renderPlainPreview(preview);
-  if (typeof preview.html !== "string" || !preview.html.trim() || preview.html.length > 512 * 1024) return source;
+  if (typeof preview.html !== "string" || !preview.html.trim() || preview.html.length > 512 * 1024) return null;
 
   // The joined board can be another server. Parse in an inert template and
   // rebuild just the elements we support before adding anything to the page.
@@ -1659,33 +1660,44 @@ function renderMarkdownPreview(preview) {
   try {
     const template = document.createElement("template");
     template.innerHTML = preview.html;
-    if (!copyMarkdownPreview(template.content, formatted, { remaining: 20000 })) return source;
+    if (!copyMarkdownPreview(template.content, formatted, { remaining: 20000 })) return null;
   } catch {
-    return source;
+    return null;
   }
   for (const table of formatted.querySelectorAll("table")) {
     const scroll = el("div", { class: "table", tabindex: "0" });
     table.before(scroll);
     scroll.append(table);
   }
-  const toggle = el("button", {
-    class: "btn file-preview-toggle", type: "button", "aria-controls": "file-preview-document",
-    "aria-pressed": "false",
-  }, tr("Plain text"));
-  source.hidden = true;
-  toggle.addEventListener("click", () => {
-    const showSource = source.hidden;
-    source.hidden = !showSource;
-    formatted.hidden = showSource;
-    toggle.setAttribute("aria-pressed", String(showSource));
-  });
-  return el("div", {}, toggle, el("div", { id: "file-preview-document" }, formatted, source));
+  return formatted;
 }
 
-const previewRenderers = new Map([
-  ["text", renderPlainPreview],
-  ["markdown", renderMarkdownPreview],
-]);
+function configurePreviewChoices(preview) {
+  if (preview.kind === "markdown") {
+    const formatted = renderMarkdownPreview(preview);
+    if (formatted) previewFormats.set("markdown", { label: "Markdown", content: formatted });
+  }
+  if (preview.kind !== "download") {
+    previewFormats.set("text", { label: "Plain text", content: renderPlainPreview(preview) });
+  }
+  currentPreviewFormat = previewFormats.keys().next().value || "";
+  const options = Array.from(previewFormats, ([value, { label }]) => el("option", { value }, tr(label)));
+  if (!options.length) options.push(el("option", { value: "", disabled: true }, tr("Choose action")));
+  options.push(el("option", { value: "download" }, tr("Download")));
+  previewChoice.replaceChildren(...options);
+  previewChoice.value = currentPreviewFormat;
+  previewChoice.hidden = false;
+  if (currentPreviewFormat) previewBody.replaceChildren(previewFormats.get(currentPreviewFormat).content);
+}
+
+function resetPreviewChoices() {
+  previewChoice.hidden = true;
+  previewChoice.replaceChildren();
+  previewFormats.clear();
+  currentPreviewFormat = "";
+  previewData = null;
+  previewBody.replaceChildren();
+}
 
 function setPreviewStatus(message, error = false) {
   previewStatus.textContent = message;
@@ -1693,13 +1705,20 @@ function setPreviewStatus(message, error = false) {
   previewStatus.hidden = !message;
 }
 
+// The native dialog receives backdrop clicks itself. Ignore clicks inside its border.
+filePreview.addEventListener("click", (e) => {
+  if (e.target !== filePreview) return;
+  const bounds = filePreview.getBoundingClientRect();
+  if (e.clientX < bounds.left || e.clientX >= bounds.right || e.clientY < bounds.top || e.clientY >= bounds.bottom) {
+    filePreview.close();
+  }
+});
 filePreview.addEventListener("close", () => {
+  if (filePreview.open) return;
   previewRequest?.abort();
   previewRequest = null;
   previewPath = "";
-  previewData = null;
-  previewDownload.hidden = true;
-  previewBody.replaceChildren();
+  resetPreviewChoices();
   setPreviewStatus("");
 });
 previewOpen.addEventListener("click", async () => {
@@ -1707,7 +1726,7 @@ previewOpen.addEventListener("click", async () => {
   catch (err) { if (filePreview.open) setPreviewStatus(tr(err.message), true); }
 });
 
-previewDownload.addEventListener("click", () => {
+function downloadPreview() {
   if (!previewData) return;
   const { name, text, utf8_bom: bom, downloadUrl } = previewData;
   if (downloadUrl) {
@@ -1729,6 +1748,17 @@ previewDownload.addEventListener("click", () => {
     // Let the browser consume the URL before releasing it.
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   }
+}
+
+previewChoice.addEventListener("change", () => {
+  const choice = previewChoice.value;
+  if (choice === "download") {
+    previewChoice.value = currentPreviewFormat;
+    downloadPreview();
+  } else if (previewFormats.has(choice)) {
+    currentPreviewFormat = choice;
+    previewBody.replaceChildren(previewFormats.get(choice).content);
+  }
 });
 
 panel.addEventListener("click", async (e) => {
@@ -1742,15 +1772,12 @@ panel.addEventListener("click", async (e) => {
   // On a joined board the preview belongs to the server that holds the task, not this browser.
   const board = state.on;
   previewPath = path;
-  previewData = null;
-  previewDownload.hidden = true;
+  resetPreviewChoices();
   previewOpen.hidden = !/^(localhost|127\.0\.0\.1|\[::1\])$/i.test(location.hostname);
-  previewBody.replaceChildren();
-  $("#file-preview-label").textContent = tr("File preview");
   $("#file-preview-name").textContent = path.split(/[\\/]/).pop() || tr("File preview");
-  $("#file-preview-close").textContent = tr("Close");
+  $("#file-preview-close").setAttribute("aria-label", tr("Close"));
+  previewChoice.setAttribute("aria-label", tr("Preview options"));
   previewOpen.textContent = tr("Open in editor");
-  previewDownload.textContent = tr("Download file");
   setPreviewStatus(tr("Loading preview…"));
   filePreview.showModal();
   const request = new AbortController();
@@ -1758,22 +1785,21 @@ panel.addEventListener("click", async (e) => {
   try {
     const preview = await api("POST", "/preview", { path }, board, request.signal);
     if (!filePreview.open || previewRequest !== request) return;
-    const downloadOnly = preview.kind === "download";
-    const render = previewRenderers.get(preview.kind);
-    if ((!downloadOnly && !render) || typeof preview.name !== "string") throw new Error("Unsupported preview format.");
+    if (!["download", "markdown", "text"].includes(preview.kind) || typeof preview.name !== "string") {
+      throw new Error("Unsupported preview format.");
+    }
     $("#file-preview-name").textContent = preview.name;
-    if (downloadOnly) {
+    if (preview.kind === "download") {
       previewOpen.hidden = true;
       previewData = { downloadUrl: base(board) + "/api/download?" + new URLSearchParams({ path }) };
-      previewDownload.hidden = false;
+      configurePreviewChoices(preview);
       setPreviewStatus(tr("No preview available for this file."));
-      return;
+    } else {
+      configurePreviewChoices(preview);
+      previewData = preview;
+      setPreviewStatus(preview.kind === "markdown" && !previewFormats.has("markdown") && preview.text.trim()
+        ? tr("Markdown formatting unavailable. Showing plain text.") : "");
     }
-    previewBody.replaceChildren(render(preview));
-    previewData = preview;
-    previewDownload.hidden = false;
-    setPreviewStatus(preview.kind === "markdown" && !previewBody.querySelector(".file-preview-markdown") && preview.text.trim()
-      ? tr("Markdown formatting unavailable. Showing plain text.") : "");
   } catch (err) {
     if (filePreview.open && previewRequest === request) setPreviewStatus(tr(err.message), true);
   }

@@ -368,12 +368,12 @@ an approved folder take effect without a restart. Existing folders must be prese
 Restart to change `preview_files` or `preview_dirs`. Removing an entry stops sharing it unless the path is still covered by another entry.
 
 Preview formats: TXT, MD, MARKDOWN, CSV, TSV, LOG, JSON, YAML, YML and TOML, as UTF-8 (optional BOM) up to 1 MiB. MD and MARKDOWN open formatted,
-with a **Plain text** toggle for the original source. If formatting is unavailable (for example, the
-Markdown source exceeds 256 KiB), the preview opens as plain text automatically. Markdown previews
+and **Plain text** in the menu beside the close button shows the original source. If formatting is
+unavailable (for example, the Markdown source exceeds 256 KiB), the preview opens as plain text automatically. Markdown previews
 show link labels and image descriptions without opening links, loading images, or executing embedded HTML.
-Other supported formats open as plain text. **Download file** saves the original approved file as
+Other supported formats open as plain text. Selecting **Download** saves the original approved file as
 it was when the preview opened, never the formatted HTML. Shared regular files that cannot be previewed
-(such as PDFs, ZIPs or larger files) offer only **Download file**. The original is streamed on demand.
+(such as PDFs, ZIPs or larger files) offer only **Download**. The original is streamed on demand.
 An existing path alone does not grant access: downloads require the same `preview_files` or `preview_dirs` approval.
 Links to symlinked files or subfolders are blocked, and dot-prefixed entries inside shared folders are skipped.
 For joined boards, configure previews on the shared board's host.

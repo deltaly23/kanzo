@@ -476,10 +476,12 @@ html:not([data-hide~="waiting"]) .card.waiting:not(:hover) { opacity: .6; }
 }
 #file-preview::backdrop { background: rgba(0,0,0,.48); }
 #file-preview > section { padding: clamp(14px, 4vw, 24px); }
-.file-preview-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.file-preview-head form { margin: 0; }
-.file-preview-head h2 { font-size: 17px; margin: 3px 0 0; overflow-wrap: anywhere; }
-#file-preview-label { color: var(--muted); margin: 0; font-size: 12px; font-weight: 600; }
+.file-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.file-preview-head h2 { flex: 1; min-width: 0; font-size: 17px; margin: 0; overflow-wrap: anywhere; }
+.file-preview-controls { display: flex; align-items: center; gap: 6px; flex: none; }
+.file-preview-controls form { margin: 0; }
+#file-preview-choice { width: auto; max-width: 100%; min-height: 40px; font-size: 13px; border-radius: 99px; }
+#file-preview-close { display: grid; place-items: center; width: 40px; height: 40px; padding: 0; }
 #file-preview-status { color: var(--muted); margin: 14px 0 0; }
 #file-preview-status.error { color: var(--danger); }
 .file-preview-text {
@@ -488,8 +490,6 @@ html:not([data-hide~="waiting"]) .card.waiting:not(:hover) { opacity: .6; }
   border-radius: 10px; background: var(--code); font: 13px/1.6 ui-monospace, monospace;
   white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4;
 }
-.file-preview-toggle { margin-top: 14px; }
-.file-preview-toggle[aria-pressed="true"] { background: var(--active); }
 .file-preview-markdown { margin-top: 14px; min-width: 0; line-height: 1.6; overflow-wrap: anywhere; }
 .file-preview-markdown h1 { font-size: 23px; }
 .file-preview-markdown h2 { font-size: 19px; }
@@ -499,8 +499,7 @@ html:not([data-hide~="waiting"]) .card.waiting:not(:hover) { opacity: .6; }
 .file-preview-markdown h6 { font-size: 16px; margin: .8em 0 .4em; }
 .file-preview-markdown .table { max-width: 100%; }
 .file-preview-markdown table { min-width: max-content; }
-.file-preview-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.file-preview-actions .btn { margin-top: 14px; }
+#file-preview-open { margin-top: 14px; }
 #ask { width: min(420px, 100%); }
 #ask-text { color: var(--text); white-space: pre-line; }
 .settings-window {
@@ -821,18 +820,20 @@ html:not(.ready) aside { visibility: hidden; }
   </div>
 </div>
 
-<dialog id="file-preview" aria-labelledby="file-preview-label file-preview-name">
+<dialog id="file-preview" aria-labelledby="file-preview-name">
   <section>
     <div class="file-preview-head">
-      <div><p id="file-preview-label">File preview</p><h2 id="file-preview-name"></h2></div>
-      <form method="dialog"><button class="btn" id="file-preview-close" autofocus>Close</button></form>
+      <h2 id="file-preview-name"></h2>
+      <div class="file-preview-controls">
+        <select class="field" id="file-preview-choice" aria-label="Preview options" aria-controls="file-preview-body" hidden></select>
+        <form method="dialog">
+          <button class="btn" id="file-preview-close" aria-label="Close" autofocus><span data-icon="close"></span></button>
+        </form>
+      </div>
     </div>
     <p id="file-preview-status" role="status"></p>
     <div id="file-preview-body"></div>
-    <div class="file-preview-actions">
-      <button type="button" class="btn" id="file-preview-download" hidden>Download file</button>
-      <button type="button" class="btn" id="file-preview-open" hidden>Open in editor</button>
-    </div>
+    <button type="button" class="btn" id="file-preview-open" hidden>Open in editor</button>
   </section>
 </dialog>
 
