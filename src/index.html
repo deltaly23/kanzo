@@ -507,6 +507,17 @@ html:not([data-hide~="waiting"]) .card.waiting:not(:hover) { opacity: .6; }
 .file-preview-controls form { margin: 0; }
 #file-preview-choice { width: auto; max-width: 100%; min-height: 40px; font-size: 13px; border-radius: 99px; }
 #file-preview-close { display: grid; place-items: center; width: 40px; height: 40px; padding: 0; }
+#file-preview-nav {
+  display: flex; justify-content: center; align-items: center; gap: 8px; margin-top: 10px;
+}
+#file-preview-nav button { width: 36px; height: 36px; display: grid; place-items: center; padding: 0; }
+#file-preview-nav button:disabled { opacity: .4; cursor: default; }
+#file-preview-nav svg { width: 16px; height: 16px; }
+#file-preview-position {
+  color: var(--muted); font-size: 13px; min-width: 52px; text-align: center;
+  padding: 8px 4px; cursor: grab; user-select: none;
+}
+#file-preview-position:active { cursor: grabbing; }
 #file-preview-status { color: var(--muted); margin: 14px 0 0; }
 #file-preview-status.error { color: var(--danger); }
 .file-preview-text {
@@ -855,6 +866,15 @@ html:not(.ready) aside { visibility: hidden; }
           <button class="btn" id="file-preview-close" aria-label="Close" autofocus><span data-icon="close"></span></button>
         </form>
       </div>
+    </div>
+    <div id="file-preview-nav" hidden>
+      <button class="btn" type="button" id="file-preview-previous" aria-label="Previous file">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+      </button>
+      <span id="file-preview-position" aria-live="polite"></span>
+      <button class="btn" type="button" id="file-preview-next" aria-label="Next file">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+      </button>
     </div>
     <p id="file-preview-status" role="status"></p>
     <div id="file-preview-body"></div>

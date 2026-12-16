@@ -362,6 +362,8 @@ Add a Markdown link to a task description or comment, for example
 `[Release notes](file:///home/alex/Documents/Release%20notes.md)` or
 `[Release notes](file:///C:/Users/Alex/Documents/Release%20notes.md)` on Windows.
 Click it from any browser that can already reach the board. On localhost, the preview also offers **Open in editor**.
+When the task links to several files, swipe left or right in the preview or use the arrow buttons to switch between
+files in the task's description and comments. This follows the link order and stops at the first and last file.
 The preview reads the current contents each time it opens; nothing is uploaded, copied to the database, or synced.
 With `preview_dirs`, regular files in all subfolders are included by default. New or removed files under
 an approved folder take effect without a restart. Existing folders must be present when Kanzo starts.

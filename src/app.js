@@ -1606,11 +1606,18 @@ const previewBody = $("#file-preview-body");
 const previewStatus = $("#file-preview-status");
 const previewOpen = $("#file-preview-open");
 const previewChoice = $("#file-preview-choice");
+const previewNav = $("#file-preview-nav");
+const previewPrevious = $("#file-preview-previous");
+const previewNext = $("#file-preview-next");
+const previewPosition = $("#file-preview-position");
+const localFileLink = 'a[href^="file:///"]';
 const previewFormats = new Map();
 let activePreviewFormat = "";
 let previewRequest = null;
 let previewPath = "";
 let previewData = null;
+let previewSequence = null;
+let previewGesture = null;
 
 function renderPlainPreview({ text }) {
   if (typeof text !== "string") throw new Error("Unsupported preview format.");
@@ -1734,6 +1741,8 @@ filePreview.addEventListener("close", () => {
   const closingRequest = previewRequest;
   closingRequest?.abort();
   previewPath = "";
+  previewSequence = null;
+  previewGesture = null;
   const clear = () => {
     if (filePreview.open || previewRequest !== closingRequest) return;
     previewRequest = null;
@@ -1747,8 +1756,9 @@ filePreview.addEventListener("close", () => {
   else clear();
 });
 previewOpen.addEventListener("click", async () => {
+  const request = previewRequest;
   try { await api("POST", "/open", { path: previewPath }, "local"); }
-  catch (err) { if (filePreview.open) setPreviewStatus(tr(err.message), true); }
+  catch (err) { if (filePreview.open && previewRequest === request) setPreviewStatus(tr(err.message), true); }
 });
 
 function downloadPreview() {
@@ -1786,26 +1796,136 @@ previewChoice.addEventListener("change", () => {
   }
 });
 
-panel.addEventListener("click", async (e) => {
-  const link = e.target.closest('a[href^="file:///"]');
+function fileLinkPath(link) {
+  try { return decodeURIComponent(link.getAttribute("href").slice(7)).replace(/^\/([a-zA-Z]:)/, "$1"); }
+  catch { return null; }
+}
+
+function stepPreview(direction) {
+  if (!filePreview.open || !previewSequence) return false;
+  const index = previewSequence.index + direction;
+  if (index < 0 || index >= previewSequence.paths.length) return false;
+  previewSequence.index = index;
+  showFilePreview();
+  return true;
+}
+
+previewPrevious.addEventListener("click", () => stepPreview(-1));
+previewNext.addEventListener("click", () => stepPreview(1));
+filePreview.addEventListener("keydown", (e) => {
+  if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  if (e.target.closest("select, input, textarea, [contenteditable], pre, .table")) return;
+  const direction = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0;
+  if (direction && stepPreview(direction)) e.preventDefault();
+});
+
+function horizontalScrollAt(target) {
+  for (let node = target; node && node !== filePreview; node = node.parentElement) {
+    if (node.scrollWidth > node.clientWidth + 1 && /^(auto|scroll)$/.test(getComputedStyle(node).overflowX)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+filePreview.addEventListener("touchstart", (e) => {
+  previewGesture = null;
+  if (!previewSequence || previewSequence.paths.length < 2 || e.touches.length !== 1 ||
+      !e.target.closest("#file-preview > section") ||
+      e.target.closest("a, button, select, input, textarea, [contenteditable]") ||
+      horizontalScrollAt(e.target)) return;
+  const touch = e.touches[0];
+  previewGesture = { id: touch.identifier, x: touch.clientX, y: touch.clientY, horizontal: false };
+}, { passive: true });
+filePreview.addEventListener("touchmove", (e) => {
+  if (!previewGesture || e.touches.length !== 1) { previewGesture = null; return; }
+  const touch = e.touches[0];
+  if (touch.identifier !== previewGesture.id || !e.cancelable || !getSelection()?.isCollapsed) {
+    previewGesture = null;
+    return;
+  }
+  const x = Math.abs(touch.clientX - previewGesture.x);
+  const y = Math.abs(touch.clientY - previewGesture.y);
+  if (!previewGesture.horizontal && Math.max(x, y) >= 10) {
+    if (x < 1.5 * y) { previewGesture = null; return; }
+    previewGesture.horizontal = true;
+  }
+  if (previewGesture.horizontal) e.preventDefault();
+}, { passive: false });
+filePreview.addEventListener("touchend", (e) => {
+  const gesture = previewGesture;
+  previewGesture = null;
+  if (!gesture?.horizontal || e.touches.length) return;
+  const touch = Array.from(e.changedTouches).find(({ identifier }) => identifier === gesture.id);
+  if (!touch) return;
+  const x = touch.clientX - gesture.x, y = touch.clientY - gesture.y;
+  if (Math.abs(x) >= 48 && Math.abs(x) >= 1.5 * Math.abs(y)) stepPreview(x < 0 ? 1 : -1);
+}, { passive: true });
+filePreview.addEventListener("touchcancel", () => { previewGesture = null; }, { passive: true });
+
+// Preserve mouse text selection: mouse drag is available on the position indicator,
+// with buttons and arrow keys also available on desktop.
+previewPosition.addEventListener("pointerdown", (e) => {
+  if (e.pointerType !== "mouse" || e.button !== 0) return;
+  const x = e.clientX, y = e.clientY;
+  previewPosition.setPointerCapture(e.pointerId);
+  function clear() {
+    previewPosition.removeEventListener("pointerup", finish);
+    previewPosition.removeEventListener("lostpointercapture", clear);
+  }
+  function finish(up) {
+    clear();
+    const dx = up.clientX - x, dy = up.clientY - y;
+    if (Math.abs(dx) >= 48 && Math.abs(dx) >= 1.5 * Math.abs(dy)) stepPreview(dx < 0 ? 1 : -1);
+  }
+  previewPosition.addEventListener("pointerup", finish);
+  previewPosition.addEventListener("lostpointercapture", clear);
+});
+
+panel.addEventListener("click", (e) => {
+  const link = e.target.closest(localFileLink);
   if (!link) return;
   e.preventDefault();
-  let path;
-  try { path = decodeURIComponent(link.getAttribute("href").slice(7)).replace(/^\/([a-zA-Z]:)/, "$1"); }
-  catch { toast(tr("Invalid file link.")); return; }
+  const path = fileLinkPath(link);
+  if (!path) { toast(tr("Invalid file link.")); return; }
 
-  // On a joined board the preview belongs to the server that holds the task, not this browser.
-  const board = state.on;
+  // Snapshot this task's visible links in reading order, so updates behind the
+  // dialog cannot reorder the sequence. The server still authorizes each file.
+  const paths = [...new Set(Array.from(panel.querySelectorAll(localFileLink))
+    .filter((item) => !item.closest("[hidden]"))
+    .map(fileLinkPath).filter(Boolean))];
+  if (!paths.includes(path)) paths.push(path);
+  previewSequence = { board: state.on, paths, index: paths.indexOf(path) };
+  showFilePreview();
+});
+
+async function showFilePreview() {
+  const { board, paths, index } = previewSequence;
+  const path = paths[index];
+  previewRequest?.abort();
+  const hadFocus = document.activeElement;
   previewPath = path;
   resetPreviewChoices();
+  previewNav.hidden = paths.length < 2;
+  previewPrevious.disabled = index === 0;
+  previewNext.disabled = index === paths.length - 1;
+  previewPosition.textContent = tr("{0} of {1}", index + 1, paths.length);
+  previewPrevious.setAttribute("aria-label", tr("Previous file"));
+  previewNext.setAttribute("aria-label", tr("Next file"));
   const canOpenEditor = /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(location.hostname);
-  previewOpen.hidden = !canOpenEditor;
+  previewOpen.hidden = true;
   $("#file-preview-name").textContent = path.split(/[\\/]/).pop() || tr("File preview");
   $("#file-preview-close").setAttribute("aria-label", tr("Close"));
   previewChoice.setAttribute("aria-label", tr("Preview options"));
   previewOpen.textContent = tr("Open in editor");
   setPreviewStatus(tr("Loading preview…"));
-  filePreview.showModal();
+  if (!filePreview.open) filePreview.showModal();
+  else if (!hadFocus?.isConnected || hadFocus.hidden || hadFocus.disabled) {
+    const focus = hadFocus === previewNext ? previewPrevious
+      : hadFocus === previewPrevious ? previewNext : $("#file-preview-close");
+    focus.focus({ preventScroll: true });
+  }
+  filePreview.scrollTop = 0;
   const request = new AbortController();
   previewRequest = request;
   try {
@@ -1823,7 +1943,7 @@ panel.addEventListener("click", async (e) => {
   } catch (err) {
     if (filePreview.open && previewRequest === request) setPreviewStatus(tr(err.message), true);
   }
-});
+}
 
 // "" is the default width. A drag saves and refits only when it ends: browsers send one move a frame.
 function setPanelWidth(width, save) {
