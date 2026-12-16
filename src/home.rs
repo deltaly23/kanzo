@@ -36,10 +36,10 @@ mcp_http = true
 # macOS uses your default text editor, and other systems can't open them.
 # editor = "/usr/local/bin/cursor"
 
-# Allow browser previews of these exact files. Anyone who can reach this board
-# can read them. Use only documents you intend to share. Restart after editing.
+# Allow browser previews and downloads of these exact files. Anyone who can reach
+# this board can read them. Share only intended files. Restart after editing.
 # preview_files = ["/home/me/Documents/notes.md"]
-# Share all supported text files in these dedicated folders, including subfolders.
+# Share all regular files in these dedicated folders, including subfolders.
 # New files inside them are available without a restart. Keep private files elsewhere.
 # preview_dirs = ["/home/me/Documents/Kanzo"]
 "#;

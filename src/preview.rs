@@ -42,6 +42,12 @@ pub struct Catalog {
     dirs: Vec<(PathBuf, Dir)>,
 }
 
+pub struct SharedFile {
+    pub name: String,
+    pub file: File,
+    pub len: u64,
+}
+
 struct Entry {
     dir: Dir,
     leaf: OsString,
@@ -66,11 +72,23 @@ impl Catalog {
     }
 
     pub fn read(&self, path: &Path) -> Result<Preview, Error> {
+        let SharedFile { name, file, len } = self.open(path)?;
+        if let Some(format) = Format::for_path(path) {
+            match format.render(name.clone(), file, len) {
+                Ok(preview) => return Ok(preview),
+                Err(Error::Unsupported | Error::TooLarge) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(Preview { kind: Format::Download, name, text: String::new(), utf8_bom: false, html: None })
+    }
+
+    pub fn open(&self, path: &Path) -> Result<SharedFile, Error> {
         if !local_absolute(path) {
             return Err(Error::NotShared);
         }
         if let Some(entry) = self.files.get(path) {
-            return read_file(&entry.dir, &entry.leaf);
+            return open_file(&entry.dir, &entry.leaf);
         }
 
         // Match components, never string prefixes. A more specific approved scope wins.
@@ -96,7 +114,7 @@ impl Catalog {
                 open_subdir(parent.as_ref().unwrap_or(root), component.as_os_str()).map_err(|_| Error::Unavailable)?,
             );
         }
-        read_file(parent.as_ref().unwrap_or(root), leaf)
+        open_file(parent.as_ref().unwrap_or(root), leaf)
     }
 }
 
@@ -133,9 +151,8 @@ fn ordinary(metadata: &Metadata) -> bool {
     }
 }
 
-fn read_file(dir: &Dir, name: &OsStr) -> Result<Preview, Error> {
+fn open_file(dir: &Dir, name: &OsStr) -> Result<SharedFile, Error> {
     let path = Path::new(name);
-    let format = Format::for_path(path).ok_or(Error::Unsupported)?;
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No);
     #[cfg(unix)]
@@ -149,7 +166,7 @@ fn read_file(dir: &Dir, name: &OsStr) -> Result<Preview, Error> {
     if !metadata.is_file() || !ordinary(&metadata) {
         return Err(Error::Unavailable);
     }
-    format.render(name.to_string_lossy().into_owned(), file, metadata.len())
+    Ok(SharedFile { name: name.to_string_lossy().into_owned(), file, len: metadata.len() })
 }
 
 fn local_absolute(path: &Path) -> bool {
@@ -189,6 +206,7 @@ fn valid_component(name: &str) -> bool {
 enum Format {
     Text,
     Markdown,
+    Download,
 }
 
 impl Format {
@@ -217,7 +235,7 @@ impl Format {
             return Err(Error::Unsupported);
         }
         let html = match self {
-            Self::Text => None,
+            Self::Text | Self::Download => None,
             Self::Markdown => render_markdown(text),
         };
         Ok(Preview { kind: self, name, text: text.to_owned(), utf8_bom, html })
@@ -269,8 +287,7 @@ mod tests {
     fn limits_and_utf8_validation() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("notes.txt");
-        let unsupported = tmp.path().join("notes.pdf");
-        let catalog = Catalog::new(&[path.clone(), unsupported.clone()], &[]).unwrap();
+        let catalog = Catalog::new(std::slice::from_ref(&path), &[]).unwrap();
         fs::write(&path, "\u{feff}Café\r\n<b>plain</b>").unwrap();
         let Preview { text, utf8_bom, .. } = catalog.read(&path).unwrap();
         assert_eq!(text, "Café\r\n<b>plain</b>");
@@ -280,11 +297,10 @@ mod tests {
         assert!(text.is_empty());
         for bytes in [&[0, 65][..], &[0xff, 0xfe][..]] {
             fs::write(&path, bytes).unwrap();
-            assert_eq!(catalog.read(&path).unwrap_err(), Error::Unsupported);
+            assert_eq!(catalog.read(&path).unwrap().kind, Format::Download);
         }
         fs::write(&path, vec![b'x'; MAX_TEXT + 1]).unwrap();
-        assert_eq!(catalog.read(&path).unwrap_err(), Error::TooLarge);
-        assert_eq!(catalog.read(&unsupported).unwrap_err(), Error::Unsupported);
+        assert_eq!(catalog.read(&path).unwrap().kind, Format::Download);
     }
 
     #[test]
@@ -328,6 +344,32 @@ mod tests {
         assert_eq!(response["text"], content);
         assert!(response.get("html").is_none());
         assert!(render_markdown(" \n").is_none());
+    }
+
+    #[test]
+    fn an_unpreviewable_regular_file_is_download_only_inside_an_approved_scope() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("shared");
+        let nested = root.join("nested");
+        fs::create_dir_all(&nested).unwrap();
+        let public = nested.join("archive.zip");
+        let outside = tmp.path().join("outside.zip");
+        fs::write(&public, [0, 16, 255]).unwrap();
+        fs::write(&outside, [0, 32, 255]).unwrap();
+        let catalog = Catalog::new(&[], &[root]).unwrap();
+        let preview = serde_json::to_value(catalog.read(&public).unwrap()).unwrap();
+        assert_eq!(preview["kind"], "download");
+        assert_eq!(preview["name"], "archive.zip");
+        assert_eq!(preview["text"], "");
+        let mut bytes = Vec::new();
+        let mut download = catalog.open(&public).unwrap();
+        assert_eq!(download.len, 3);
+        download.file.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, [0, 16, 255]);
+        assert!(matches!(catalog.open(&outside), Err(Error::NotShared)));
+        assert_eq!(catalog.read(&nested).unwrap_err(), Error::Unavailable);
+        fs::remove_file(&public).unwrap();
+        assert!(matches!(catalog.open(&public), Err(Error::Unavailable)));
     }
 
     #[test]

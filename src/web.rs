@@ -1,10 +1,11 @@
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
@@ -13,7 +14,9 @@ use axum::routing::{any, delete, get, patch, post};
 use axum::{Extension, Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::net::TcpListener;
+use tokio_util::io::ReaderStream;
 use tokio_util::sync::CancellationToken;
 
 use crate::home::Home;
@@ -243,6 +246,12 @@ fn router(home: Home, guard: Arc<Guard>, shutdown: CancellationToken, push: Arc<
             "/api/preview",
             post(preview_file)
                 .layer::<_, std::convert::Infallible>(DefaultBodyLimit::max(16 * 1024))
+                .layer::<_, std::convert::Infallible>(Extension(previews.clone()))
+                .layer::<_, std::convert::Infallible>(middleware::map_response(no_store)),
+        )
+        .route(
+            "/api/download",
+            get(download_file)
                 .layer::<_, std::convert::Infallible>(Extension(previews))
                 .layer::<_, std::convert::Infallible>(middleware::map_response(no_store)),
         )
@@ -1034,21 +1043,75 @@ async fn preview_file(Extension(catalog): Extension<Arc<preview::Catalog>>, Json
         catalog.read(&request.path)
     })
     .await?;
-    match result {
-        Ok(preview) => Ok(Json(preview).into_response()),
-        Err(error) => {
-            use preview::Error::*;
-            let (status, message) = match error {
-                NotShared => (StatusCode::NOT_FOUND, "This file is not enabled for browser preview."),
-                Unavailable => (StatusCode::NOT_FOUND, "This shared file is unavailable."),
-                Unsupported => {
-                    (StatusCode::UNSUPPORTED_MEDIA_TYPE, "Only supported UTF-8 text files can be previewed.")
-                }
-                TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "This file is larger than the 1 MiB preview limit."),
-            };
-            Err(fail(status, message))
+    Ok(Json(result.map_err(file_error)?).into_response())
+}
+
+fn file_error(error: preview::Error) -> Fail {
+    use preview::Error::*;
+    let (status, message) = match error {
+        NotShared => (StatusCode::NOT_FOUND, "This file is not enabled for browser preview."),
+        Unavailable => (StatusCode::NOT_FOUND, "This shared file is unavailable."),
+        Unsupported => (StatusCode::UNSUPPORTED_MEDIA_TYPE, "Only supported UTF-8 text files can be previewed."),
+        TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "This file is larger than the 1 MiB preview limit."),
+    };
+    fail(status, message)
+}
+
+// Keep the permit until the body finishes streaming or the client disconnects.
+struct DownloadBody {
+    file: tokio::io::Take<tokio::fs::File>,
+    _permit: tokio::sync::SemaphorePermit<'static>,
+}
+
+impl AsyncRead for DownloadBody {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buffer: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().file).poll_read(cx, buffer)
+    }
+}
+
+fn attachment_name(name: &str) -> String {
+    let fallback: String =
+        name.chars().map(|c| if c.is_ascii_alphanumeric() || " ._-".contains(c) { c } else { '_' }).collect();
+    let mut disposition = format!("attachment; filename=\"{fallback}\"; filename*=UTF-8''");
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric() || b"._-".contains(&byte) {
+            disposition.push(char::from(byte));
+        } else {
+            write!(&mut disposition, "%{byte:02X}").expect("writing to a string cannot fail");
         }
     }
+    disposition
+}
+
+async fn download_file(
+    Extension(catalog): Extension<Arc<preview::Catalog>>,
+    headers: HeaderMap,
+    Query(request): Query<OpenFile>,
+) -> Reply {
+    if headers.get("sec-fetch-site").is_some_and(|site| site != "same-origin" && site != "none") {
+        return Err(fail(StatusCode::FORBIDDEN, "Open the Kanzo board to download this file."));
+    }
+    static DOWNLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+    let permit = DOWNLOADS
+        .try_acquire()
+        .map_err(|_| fail(StatusCode::SERVICE_UNAVAILABLE, "Too many files are downloading. Try again."))?;
+    let preview::SharedFile { name, file, len } =
+        blocking(move || catalog.open(&request.path)).await?.map_err(file_error)?;
+    let file = tokio::fs::File::from_std(file.into_std()).take(len);
+    let body = Body::from_stream(ReaderStream::new(DownloadBody { file, _permit: permit }));
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            (header::CONTENT_DISPOSITION, attachment_name(&name)),
+            (header::CONTENT_LENGTH, len.to_string()),
+        ],
+        body,
+    )
+        .into_response())
 }
 
 #[derive(Deserialize)]
@@ -1308,6 +1371,14 @@ mod tests {
         let open = "POST /api/open HTTP/1.0\r\nHost: 127.0.0.1:PORT";
         assert_eq!(status(&home, Net::Sharing, &[], peer, open, &approved_body).await, "403");
         assert_eq!(status(&home, Net::Private, &[], peer, request, &approved_body).await, "403");
+    }
+
+    #[test]
+    fn an_attachment_has_a_quoted_fallback_and_encoded_utf8_name() {
+        assert_eq!(
+            attachment_name("Revisão #2.pdf"),
+            "attachment; filename=\"Revis_o _2.pdf\"; filename*=UTF-8''Revis%C3%A3o%20%232.pdf",
+        );
     }
 
     /// The status and body of `GET path` on a board for this computer.

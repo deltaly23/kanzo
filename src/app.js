@@ -1709,7 +1709,15 @@ previewOpen.addEventListener("click", async () => {
 
 previewDownload.addEventListener("click", () => {
   if (!previewData) return;
-  const { name, text, utf8_bom: bom } = previewData;
+  const { name, text, utf8_bom: bom, downloadUrl } = previewData;
+  if (downloadUrl) {
+    // The browser handles the streamed attachment directly, without buffering it in JS.
+    const link = el("a", { href: downloadUrl, target: "_blank", rel: "noopener", hidden: true });
+    filePreview.append(link);
+    try { link.click(); }
+    finally { link.remove(); }
+    return;
+  }
   // Download the same approved bytes the user previewed, not the rendered HTML.
   const blob = new Blob([bom === true ? "\uFEFF" : "", text], { type: "application/octet-stream" });
   const url = URL.createObjectURL(blob);
@@ -1750,9 +1758,17 @@ panel.addEventListener("click", async (e) => {
   try {
     const preview = await api("POST", "/preview", { path }, board, request.signal);
     if (!filePreview.open || previewRequest !== request) return;
+    const downloadOnly = preview.kind === "download";
     const render = previewRenderers.get(preview.kind);
-    if (!render || typeof preview.name !== "string") throw new Error("Unsupported preview format.");
+    if ((!downloadOnly && !render) || typeof preview.name !== "string") throw new Error("Unsupported preview format.");
     $("#file-preview-name").textContent = preview.name;
+    if (downloadOnly) {
+      previewOpen.hidden = true;
+      previewData = { downloadUrl: base(board) + "/api/download?" + new URLSearchParams({ path }) };
+      previewDownload.hidden = false;
+      setPreviewStatus(tr("No preview available for this file."));
+      return;
+    }
     previewBody.replaceChildren(render(preview));
     previewData = preview;
     previewDownload.hidden = false;

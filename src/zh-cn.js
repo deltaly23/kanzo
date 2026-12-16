@@ -249,6 +249,7 @@ const ZH_CN = {
   // File preview.
   "Plain text": "纯文本",
   "Download file": "下载文件",
+  "No preview available for this file.": "此文件无法预览。",
   "Markdown formatting unavailable. Showing plain text.": "无法渲染 Markdown，已显示纯文本。",
   "File preview": "文件预览",
   "Open in editor": "在编辑器中打开",

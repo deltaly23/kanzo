@@ -363,17 +363,18 @@ Add a Markdown link to a task description or comment, for example
 `[Release notes](file:///C:/Users/Alex/Documents/Release%20notes.md)` on Windows.
 Click it from any browser that can already reach the board. On localhost, the preview also offers **Open in editor**.
 The preview reads the current contents each time it opens; nothing is uploaded, copied to the database, or synced.
-With `preview_dirs`, supported files in all subfolders are included by default. New or removed files under
+With `preview_dirs`, regular files in all subfolders are included by default. New or removed files under
 an approved folder take effect without a restart. Existing folders must be present when Kanzo starts.
 Restart to change `preview_files` or `preview_dirs`. Removing an entry stops sharing it unless the path is still covered by another entry.
 
-Supported extensions: TXT, MD, MARKDOWN, CSV, TSV, LOG, JSON, YAML, YML and TOML.
-Files must be UTF-8 (optional BOM), regular files, and at most 1 MiB. MD and MARKDOWN open formatted,
+Preview formats: TXT, MD, MARKDOWN, CSV, TSV, LOG, JSON, YAML, YML and TOML, as UTF-8 (optional BOM) up to 1 MiB. MD and MARKDOWN open formatted,
 with a **Plain text** toggle for the original source. If formatting is unavailable (for example, the
 Markdown source exceeds 256 KiB), the preview opens as plain text automatically. Markdown previews
 show link labels and image descriptions without opening links, loading images, or executing embedded HTML.
 Other supported formats open as plain text. **Download file** saves the original approved file as
-it was when the preview opened, never the formatted HTML.
+it was when the preview opened, never the formatted HTML. Shared regular files that cannot be previewed
+(such as PDFs, ZIPs or larger files) offer only **Download file**. The original is streamed on demand.
+An existing path alone does not grant access: downloads require the same `preview_files` or `preview_dirs` approval.
 Links to symlinked files or subfolders are blocked, and dot-prefixed entries inside shared folders are skipped.
 For joined boards, configure previews on the shared board's host.
 
