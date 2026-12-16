@@ -1686,7 +1686,7 @@ function configurePreviewChoices(preview) {
     }, tr("Download file")),
   });
   previewChoice.replaceChildren(...Array.from(previewFormats, ([value, { label }]) => el("option", { value }, tr(label))));
-  previewChoice.hidden = false;
+  previewChoice.hidden = previewFormats.size < 2;
   showPreviewFormat(previewFormats.keys().next().value);
 }
 

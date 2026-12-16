@@ -374,7 +374,7 @@ show link labels and image descriptions without opening links, loading images, o
 Other supported formats open as plain text. **Download** is the last mode in the menu and shows a
 **Download file** button. Click it to save the original approved file, never the formatted HTML.
 Shared regular files that cannot be previewed (such as PDFs, ZIPs or larger files) open directly in
-**Download** mode. Those files are streamed on demand.
+**Download** mode, without a selector. Those files are streamed on demand.
 An existing path alone does not grant access: downloads require the same `preview_files` or `preview_dirs` approval.
 Links to symlinked files or subfolders are blocked, and dot-prefixed entries inside shared folders are skipped.
 For joined boards, configure previews on the shared board's host.
