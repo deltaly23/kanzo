@@ -479,12 +479,17 @@ html:not([data-hide~="waiting"]) .card.waiting:not(:hover) { opacity: .6; }
   @supports (transition-behavior: allow-discrete) and (overlay: auto) {
     #file-preview {
       opacity: 0; transform: translateY(6px) scale(.985); pointer-events: none;
-      transition: opacity 160ms ease, transform 160ms ease, display 160ms allow-discrete, overlay 160ms allow-discrete;
+      transition: opacity 200ms ease-in-out, transform 200ms cubic-bezier(.4,0,1,1),
+                  display 200ms allow-discrete, overlay 200ms allow-discrete;
     }
-    #file-preview[open] { opacity: 1; transform: none; pointer-events: auto; }
+    #file-preview[open] {
+      opacity: 1; transform: none; pointer-events: auto;
+      transition-duration: 230ms;
+      transition-timing-function: ease-out, cubic-bezier(.2,.75,.3,1), ease, ease;
+    }
     #file-preview::backdrop {
       background: transparent;
-      transition: background-color 160ms ease, display 160ms allow-discrete, overlay 160ms allow-discrete;
+      transition: background-color 200ms ease-in-out, display 200ms allow-discrete, overlay 200ms allow-discrete;
     }
     #file-preview[open]::backdrop { background: rgba(0,0,0,.48); }
     @starting-style {
@@ -493,7 +498,7 @@ html:not([data-hide~="waiting"]) .card.waiting:not(:hover) { opacity: .6; }
     }
   }
   @supports not ((transition-behavior: allow-discrete) and (overlay: auto)) {
-    #file-preview[open] { animation: file-preview-enter 160ms ease-out; }
+    #file-preview[open] { animation: file-preview-enter 230ms cubic-bezier(.2,.75,.3,1); }
     @keyframes file-preview-enter {
       from { opacity: 0; transform: translateY(6px) scale(.985); }
       to { opacity: 1; transform: none; }
@@ -521,6 +526,8 @@ html:not([data-hide~="waiting"]) .card.waiting:not(:hover) { opacity: .6; }
   padding: 8px 4px; cursor: grab; user-select: none;
 }
 #file-preview-position:active { cursor: grabbing; }
+#file-preview-viewport { overflow-x: clip; overflow-clip-margin: 4px; }
+#file-preview-content { display: flow-root; }
 #file-preview-status { color: var(--muted); margin: 14px 0 0; }
 #file-preview-status.error { color: var(--danger); }
 .file-preview-text {
@@ -870,8 +877,12 @@ html:not(.ready) aside { visibility: hidden; }
         </form>
       </div>
     </div>
-    <p id="file-preview-status" role="status"></p>
-    <div id="file-preview-body"></div>
+    <div id="file-preview-viewport">
+      <div id="file-preview-content">
+        <p id="file-preview-status" role="status"></p>
+        <div id="file-preview-body"></div>
+      </div>
+    </div>
     <div class="file-preview-footer">
       <button type="button" class="btn" id="file-preview-open" hidden>Open in editor</button>
       <div id="file-preview-nav" hidden>

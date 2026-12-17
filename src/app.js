@@ -1603,6 +1603,8 @@ function leaveField(e) {
 // Preview in the browser; opening an editor stays a separate, host-only action.
 const filePreview = $("#file-preview");
 const previewBody = $("#file-preview-body");
+const previewContent = $("#file-preview-content");
+const previewReducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const previewStatus = $("#file-preview-status");
 const previewOpen = $("#file-preview-open");
 const previewChoice = $("#file-preview-choice");
@@ -1618,6 +1620,7 @@ let previewPath = "";
 let previewData = null;
 let previewSequence = null;
 let previewGesture = null;
+let previewSwap = null;
 
 function renderPlainPreview({ text }) {
   if (typeof text !== "string") throw new Error("Unsupported preview format.");
@@ -1743,6 +1746,9 @@ filePreview.addEventListener("close", () => {
   previewPath = "";
   previewSequence = null;
   previewGesture = null;
+  previewSwap?.cancel();
+  previewSwap = null;
+  previewContent.removeAttribute("aria-busy");
   const clear = () => {
     if (filePreview.open || previewRequest !== closingRequest) return;
     previewRequest = null;
@@ -1757,8 +1763,9 @@ filePreview.addEventListener("close", () => {
 });
 previewOpen.addEventListener("click", async () => {
   const request = previewRequest;
-  try { await api("POST", "/open", { path: previewPath }, "local"); }
-  catch (err) { if (filePreview.open && previewRequest === request) setPreviewStatus(tr(err.message), true); }
+  const path = previewPath;
+  try { await api("POST", "/open", { path }, "local"); }
+  catch (err) { if (filePreview.open && previewRequest === request && previewPath === path) setPreviewStatus(tr(err.message), true); }
 });
 
 function downloadPreview() {
@@ -1806,7 +1813,7 @@ function stepPreview(direction) {
   const index = previewSequence.index + direction;
   if (index < 0 || index >= previewSequence.paths.length) return false;
   previewSequence.index = index;
-  showFilePreview();
+  showFilePreview(direction);
   return true;
 }
 
@@ -1899,10 +1906,7 @@ panel.addEventListener("click", (e) => {
   showFilePreview();
 });
 
-async function showFilePreview() {
-  const { board, paths, index } = previewSequence;
-  const path = paths[index];
-  previewRequest?.abort();
+function prepareFilePreview(path, paths, index) {
   const hadFocus = document.activeElement;
   previewPath = path;
   resetPreviewChoices();
@@ -1912,13 +1916,11 @@ async function showFilePreview() {
   previewPosition.textContent = tr("{0} of {1}", index + 1, paths.length);
   previewPrevious.setAttribute("aria-label", tr("Previous file"));
   previewNext.setAttribute("aria-label", tr("Next file"));
-  const canOpenEditor = /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(location.hostname);
   previewOpen.hidden = true;
   $("#file-preview-name").textContent = path.split(/[\\/]/).pop() || tr("File preview");
   $("#file-preview-close").setAttribute("aria-label", tr("Close"));
   previewChoice.setAttribute("aria-label", tr("Preview options"));
   previewOpen.textContent = tr("Open in editor");
-  setPreviewStatus(tr("Loading preview…"));
   if (!filePreview.open) filePreview.showModal();
   else if (!hadFocus?.isConnected || hadFocus.hidden || hadFocus.disabled) {
     const focus = hadFocus === previewNext ? previewPrevious
@@ -1926,22 +1928,73 @@ async function showFilePreview() {
     focus.focus({ preventScroll: true });
   }
   filePreview.scrollTop = 0;
+}
+
+async function showFilePreview(direction = 0) {
+  const { board, paths, index } = previewSequence;
+  const path = paths[index];
+  previewRequest?.abort();
+  previewSwap?.cancel();
+  previewSwap = null;
   const request = new AbortController();
   previewRequest = request;
+  const isCurrent = () => filePreview.open && previewRequest === request && !request.signal.aborted;
+  const animateSwap = () => direction && !previewReducedMotion.matches && typeof previewContent.animate === "function";
+  if (!direction) {
+    prepareFilePreview(path, paths, index);
+    setPreviewStatus(tr("Loading preview…"));
+  }
+  previewContent.setAttribute("aria-busy", "true");
+
+  let preview, error;
   try {
-    const preview = await api("POST", "/preview", { path }, board, request.signal);
-    if (!filePreview.open || previewRequest !== request) return;
+    preview = await api("POST", "/preview", { path }, board, request.signal);
     if (!["download", "markdown", "text"].includes(preview.kind) || typeof preview.name !== "string") {
       throw new Error("Unsupported preview format.");
     }
-    $("#file-preview-name").textContent = preview.name;
-    previewData = { ...preview, canOpenEditor };
-    if (preview.kind === "download") {
-      previewData.downloadUrl = base(board) + "/api/download?" + new URLSearchParams({ path });
-    }
-    configurePreviewChoices(preview);
   } catch (err) {
-    if (filePreview.open && previewRequest === request) setPreviewStatus(tr(err.message), true);
+    error = err;
+  }
+  if (!isCurrent()) return;
+
+  // Keep the current file readable until the next response arrives. All navigation
+  // inputs use the same outgoing and incoming motion, without closing the dialog.
+  if (animateSwap()) {
+    const outgoing = previewContent.animate([
+      { opacity: 1, transform: "translateX(0)" },
+      { opacity: 0, transform: `translateX(${-direction * 22}px)` },
+    ], { duration: 105, easing: "ease-in", fill: "forwards" });
+    previewSwap = outgoing;
+    try { await outgoing.finished; } catch { /* interrupted by closing or another file */ }
+    if (!isCurrent()) return;
+    outgoing.cancel();
+    previewSwap = null;
+  }
+  if (direction) prepareFilePreview(path, paths, index);
+  if (!error) {
+    try {
+      $("#file-preview-name").textContent = preview.name;
+      const canOpenEditor = /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(location.hostname);
+      previewData = { ...preview, canOpenEditor };
+      if (preview.kind === "download") {
+        previewData.downloadUrl = base(board) + "/api/download?" + new URLSearchParams({ path });
+      }
+      configurePreviewChoices(preview);
+    } catch (err) {
+      resetPreviewChoices();
+      error = err;
+    }
+  }
+  if (error) setPreviewStatus(tr(error.message), true);
+  previewContent.removeAttribute("aria-busy");
+
+  if (animateSwap()) {
+    const incoming = previewContent.animate([
+      { opacity: 0, transform: `translateX(${direction * 26}px)` },
+      { opacity: 1, transform: "translateX(0)" },
+    ], { duration: 190, easing: "cubic-bezier(.2,.75,.3,1)" });
+    previewSwap = incoming;
+    incoming.onfinish = () => { if (previewSwap === incoming) previewSwap = null; };
   }
 }
 
