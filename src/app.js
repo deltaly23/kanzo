@@ -1628,7 +1628,7 @@ function renderPlainPreview({ text }) {
     : el("p", {}, tr("This file is empty."));
 }
 
-function renderCodePreview({ text }) {
+function renderCodePreview({ text, name }) {
   if (typeof text !== "string") throw new Error("Unsupported preview format.");
   if (!text.length) return renderPlainPreview({ text });
   const source = text.replace(/\r\n?/g, "\n");
@@ -1639,9 +1639,42 @@ function renderCodePreview({ text }) {
   }
   if (!source.endsWith("\n")) lines.push(lines.length + 1);
   // Source is always a text node, including HTML, scripts and template syntax.
+  const code = el("code", {}, source);
+  highlightPreviewCode(code, name, source, previewRequest.signal);
   return el("pre", { class: "file-preview-text file-preview-code", tabindex: "0" },
-    el("span", { class: "file-preview-lines", "aria-hidden": "true" }, lines.join("\n")),
-    el("code", {}, source));
+    el("span", { class: "file-preview-lines", "aria-hidden": "true" }, lines.join("\n")), code);
+}
+
+function highlightPreviewCode(code, name, source, signal) {
+  if (source.length > 64 * 1024 || signal.aborted || typeof Worker !== "function") return;
+  let worker;
+  try { worker = new Worker("./code-highlight.js"); } catch { return; }
+  const stop = () => {
+    clearTimeout(timeout);
+    signal.removeEventListener("abort", stop);
+    worker.terminate();
+  };
+  // A slow grammar may lose its colors, but cannot block scrolling or changing files.
+  const timeout = setTimeout(stop, 1500);
+  signal.addEventListener("abort", stop, { once: true });
+  worker.addEventListener("error", stop, { once: true });
+  worker.addEventListener("message", ({ data }) => {
+    stop();
+    if (signal.aborted || typeof data !== "string" || data.length > 512 * 1024) return;
+    const template = document.createElement("template");
+    template.innerHTML = data;
+    // Only the library's formatting spans are allowed, and never at the cost of
+    // changing what gets displayed or copied from the original source.
+    const allowed = /^(?:hljs-[a-z0-9_-]+|language-[a-z0-9_+-]+|[a-z0-9_-]+_)(?: (?:hljs-[a-z0-9_-]+|language-[a-z0-9_+-]+|[a-z0-9_-]+_))*$/;
+    const elements = template.content.querySelectorAll("*");
+    if (elements.length > 10000 || template.content.textContent !== source) return;
+    for (const node of elements) {
+      if (node.namespaceURI !== "http://www.w3.org/1999/xhtml" || node.localName !== "span" ||
+          node.attributes.length !== 1 || !allowed.test(node.className)) return;
+    }
+    code.replaceChildren(template.content);
+  }, { once: true });
+  worker.postMessage({ name, source });
 }
 
 const previewImageTypes = new Set(["image/jpeg", "image/png", "image/gif", "image/webp", "image/avif"]);

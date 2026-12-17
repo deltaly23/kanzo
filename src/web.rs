@@ -30,6 +30,8 @@ const INDEX: &str = include_str!("index.html");
 const IMAGE_LIMIT: usize = 25 * 1024 * 1024;
 const APP_JS: &str = include_str!("app.js");
 const SW_JS: &str = include_str!("sw.js");
+const CODE_HIGHLIGHT_JS: &str = include_str!("code-highlight.js");
+const HIGHLIGHT_JS: &str = include_str!("vendor/highlightjs/highlight.min.js");
 const ZH_CN_JS: &str = include_str!("zh-cn.js");
 const LOGO: &[u8] = include_bytes!("logo.png");
 const ICON: &[u8] = include_bytes!("icon.png");
@@ -223,6 +225,14 @@ fn router(home: Home, guard: Arc<Guard>, shutdown: CancellationToken, push: Arc<
         .route("/", get(|| async { Html(INDEX) }))
         .route("/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], APP_JS) }))
         .route("/sw.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], SW_JS) }))
+        .route(
+            "/code-highlight.js",
+            get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], CODE_HIGHLIGHT_JS) }),
+        )
+        .route(
+            "/vendor/highlight.min.js",
+            get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], HIGHLIGHT_JS) }),
+        )
         .route(
             "/i18n/zh-cn.js",
             get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], ZH_CN_JS) }),
@@ -1314,7 +1324,13 @@ mod tests {
                     .find(|at| at[start.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '?'))
             })
         };
-        for (name, file) in [("index.html", INDEX), ("app.js", APP_JS), ("sw.js", SW_JS), ("the manifest", MANIFEST)] {
+        for (name, file) in [
+            ("index.html", INDEX),
+            ("app.js", APP_JS),
+            ("sw.js", SW_JS),
+            ("code-highlight.js", CODE_HIGHLIGHT_JS),
+            ("the manifest", MANIFEST),
+        ] {
             if let Some(at) = rooted(file) {
                 panic!("{name} asks for a path from the root: {}", at.chars().take(40).collect::<String>());
             }
@@ -1380,6 +1396,18 @@ mod tests {
         let open = "POST /api/open HTTP/1.0\r\nHost: 127.0.0.1:PORT";
         assert_eq!(status(&home, Net::Sharing, &[], peer, open, &approved_body).await, "403");
         assert_eq!(status(&home, Net::Private, &[], peer, request, &approved_body).await, "403");
+    }
+
+    #[tokio::test]
+    async fn code_preview_worker_and_its_local_bundle_are_embedded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = test_home(&tmp);
+        for (path, expected) in [("/code-highlight.js", CODE_HIGHLIGHT_JS), ("/vendor/highlight.min.js", HIGHLIGHT_JS)]
+        {
+            let (code, body) = get_text(&home, path, CancellationToken::new()).await;
+            assert_eq!(code, "200");
+            assert_eq!(body, expected);
+        }
     }
 
     #[test]

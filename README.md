@@ -374,7 +374,9 @@ Restart to change `preview_files` or `preview_dirs`. Removing an entry stops sha
   (for example, above 256 KiB). Markdown previews show link labels and image descriptions without
   opening links, loading images, or executing HTML.
 - **Code:** JS/JSX, TS/TSX, Python, Rust, Go, C#, Java, C/C++, shell, SQL, HTML, CSS and other
-  recognized source files open with line numbers and a **Plain text** fallback. Source is never executed.
+  recognized source files open with an editor theme, line numbers and a **Plain text** option.
+  Syntax colors for supported languages are generated locally, without executing the source.
+  Larger files (over 64 KiB of source) or unsupported grammars still open without syntax colors.
   Text and code must be UTF-8 (optional BOM) and no larger than 1 MiB.
 - **Images:** JPEG, PNG, GIF, WebP and AVIF up to 8 MiB open inside the preview when the browser
   supports the format. SVG remains download-only.
