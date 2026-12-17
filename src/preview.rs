@@ -5,6 +5,7 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, File, Metadata, OpenOptions};
@@ -13,6 +14,7 @@ use serde::Serialize;
 
 /// Limit memory, JSON expansion and DOM work. Don't read a partial Unicode document.
 const MAX_TEXT: usize = 1024 * 1024;
+const MAX_IMAGE: usize = 8 * 1024 * 1024;
 // Formatted previews are optional: large documents can still open as source.
 const MAX_MARKDOWN_SOURCE: usize = 256 * 1024;
 const MAX_MARKDOWN_HTML: usize = 512 * 1024;
@@ -25,6 +27,14 @@ pub struct Preview {
     utf8_bom: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     html: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image: Option<PreviewImage>,
+}
+
+#[derive(Debug, Serialize)]
+struct PreviewImage {
+    mime: &'static str,
+    base64: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -73,14 +83,14 @@ impl Catalog {
 
     pub fn read(&self, path: &Path) -> Result<Preview, Error> {
         let SharedFile { name, file, len } = self.open(path)?;
-        if let Some(format) = Format::for_path(path) {
+        if let Some(format) = Renderer::for_path(path) {
             match format.render(name.clone(), file, len) {
                 Ok(preview) => return Ok(preview),
                 Err(Error::Unsupported | Error::TooLarge) => {}
                 Err(error) => return Err(error),
             }
         }
-        Ok(Preview { kind: Format::Download, name, text: String::new(), utf8_bom: false, html: None })
+        Ok(Preview { kind: Format::Download, name, text: String::new(), utf8_bom: false, html: None, image: None })
     }
 
     pub fn open(&self, path: &Path) -> Result<SharedFile, Error> {
@@ -206,39 +216,107 @@ fn valid_component(name: &str) -> bool {
 enum Format {
     Text,
     Markdown,
+    Code,
+    Image,
     Download,
 }
 
-impl Format {
+enum Renderer {
+    Text(Format),
+    Image(Raster),
+}
+
+impl Renderer {
     fn for_path(path: &Path) -> Option<Self> {
+        if matches!(path.file_name()?.to_str()?.to_ascii_lowercase().as_str(), "dockerfile" | "makefile") {
+            return Some(Self::Text(Format::Code));
+        }
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
         match ext.as_str() {
-            "md" | "markdown" => Some(Self::Markdown),
-            "txt" | "csv" | "tsv" | "log" | "json" | "yaml" | "yml" | "toml" => Some(Self::Text),
+            "md" | "markdown" => Some(Self::Text(Format::Markdown)),
+            "txt" | "csv" | "tsv" | "log" | "json" | "yaml" | "yml" | "toml" => Some(Self::Text(Format::Text)),
+            "js" | "mjs" | "cjs" | "jsx" | "ts" | "mts" | "cts" | "tsx" | "py" | "pyw" | "rs" | "go" | "cs" | "fs"
+            | "fsx" | "java" | "kt" | "kts" | "c" | "h" | "cpp" | "hpp" | "cc" | "cxx" | "rb" | "php" | "swift"
+            | "sh" | "bash" | "zsh" | "fish" | "ps1" | "bat" | "cmd" | "sql" | "lua" | "html" | "htm" | "xml"
+            | "css" | "scss" | "sass" | "less" | "vue" | "svelte" | "dart" | "razor" | "xaml" => {
+                Some(Self::Text(Format::Code))
+            }
+            "jpg" | "jpeg" => Some(Self::Image(Raster::Jpeg)),
+            "png" => Some(Self::Image(Raster::Png)),
+            "gif" => Some(Self::Image(Raster::Gif)),
+            "webp" => Some(Self::Image(Raster::Webp)),
+            "avif" => Some(Self::Image(Raster::Avif)),
             _ => None,
         }
     }
 
     fn render(self, name: String, file: File, len: u64) -> Result<Preview, Error> {
-        if len > MAX_TEXT as u64 {
+        let limit = match self {
+            Self::Text(_) => MAX_TEXT,
+            Self::Image(_) => MAX_IMAGE,
+        };
+        if len > limit as u64 {
             return Err(Error::TooLarge);
         }
         let mut bytes = Vec::new();
-        file.take(MAX_TEXT as u64 + 1).read_to_end(&mut bytes).map_err(|_| Error::Unavailable)?;
-        if bytes.len() > MAX_TEXT {
+        file.take(limit as u64 + 1).read_to_end(&mut bytes).map_err(|_| Error::Unavailable)?;
+        if bytes.len() > limit {
             return Err(Error::TooLarge);
         }
-        let text = String::from_utf8(bytes).map_err(|_| Error::Unsupported)?;
-        let utf8_bom = text.starts_with('\u{feff}');
-        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-        if text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) {
-            return Err(Error::Unsupported);
+        match self {
+            Self::Text(kind) => render_text(kind, name, bytes),
+            Self::Image(raster) => {
+                let mime = raster.mime(&bytes).ok_or(Error::Unsupported)?;
+                Ok(Preview {
+                    kind: Format::Image,
+                    name,
+                    text: String::new(),
+                    utf8_bom: false,
+                    html: None,
+                    image: Some(PreviewImage { mime, base64: STANDARD.encode(bytes) }),
+                })
+            }
         }
-        let html = match self {
-            Self::Text | Self::Download => None,
-            Self::Markdown => render_markdown(text),
-        };
-        Ok(Preview { kind: self, name, text: text.to_owned(), utf8_bom, html })
+    }
+}
+
+fn render_text(kind: Format, name: String, bytes: Vec<u8>) -> Result<Preview, Error> {
+    let text = String::from_utf8(bytes).map_err(|_| Error::Unsupported)?;
+    let utf8_bom = text.starts_with('\u{feff}');
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    // Form feed is valid in source files (for example, Python).
+    if text
+        .chars()
+        .any(|c| c.is_control() && !(matches!(c, '\n' | '\r' | '\t') || kind == Format::Code && c == '\u{c}'))
+    {
+        return Err(Error::Unsupported);
+    }
+    let html = (kind == Format::Markdown).then(|| render_markdown(text)).flatten();
+    Ok(Preview { kind, name, text: text.to_owned(), utf8_bom, html, image: None })
+}
+
+enum Raster {
+    Jpeg,
+    Png,
+    Gif,
+    Webp,
+    Avif,
+}
+
+impl Raster {
+    // Require the extension and signature to agree; never preview active types such as SVG.
+    // The browser's raster decoder checks the rest of the file.
+    fn mime(&self, bytes: &[u8]) -> Option<&'static str> {
+        match self {
+            Self::Jpeg if bytes.starts_with(&[0xff, 0xd8, 0xff]) => Some("image/jpeg"),
+            Self::Png if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => Some("image/png"),
+            Self::Gif if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") => Some("image/gif"),
+            Self::Webp if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") => Some("image/webp"),
+            Self::Avif if bytes.get(4..8) == Some(b"ftyp") && matches!(bytes.get(8..12), Some(b"avif" | b"avis")) => {
+                Some("image/avif")
+            }
+            _ => None,
+        }
     }
 }
 
@@ -301,6 +379,58 @@ mod tests {
         }
         fs::write(&path, vec![b'x'; MAX_TEXT + 1]).unwrap();
         assert_eq!(catalog.read(&path).unwrap().kind, Format::Download);
+    }
+
+    #[test]
+    fn code_preview_preserves_source_without_rendering_markup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("shared");
+        fs::create_dir(&root).unwrap();
+        let catalog = Catalog::new(&[], std::slice::from_ref(&root)).unwrap();
+        let source = "<script>example()</script>\r\n\tprint('Olá')\n";
+        for name in ["example.JS", "example.py", "example.rs", "example.html", "Dockerfile"] {
+            let path = root.join(name);
+            fs::write(&path, format!("\u{feff}{source}")).unwrap();
+            let preview = catalog.read(&path).unwrap();
+            assert_eq!(preview.kind, Format::Code);
+            assert_eq!(preview.text, source);
+            assert!(preview.utf8_bom);
+            assert!(preview.html.is_none());
+            assert!(preview.image.is_none());
+        }
+        let path = root.join("binary.py");
+        fs::write(&path, [0, 240, 16]).unwrap();
+        assert_eq!(catalog.read(&path).unwrap().kind, Format::Download);
+    }
+
+    #[test]
+    fn raster_previews_preserve_original_bytes_and_fall_back_to_download() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("shared");
+        fs::create_dir(&root).unwrap();
+        let catalog = Catalog::new(&[], std::slice::from_ref(&root)).unwrap();
+        let bytes = STANDARD.decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7").unwrap();
+        let gif = root.join("photo.GIF");
+        fs::write(&gif, &bytes).unwrap();
+        let preview = catalog.read(&gif).unwrap();
+        assert_eq!(preview.kind, Format::Image);
+        let image = preview.image.unwrap();
+        assert_eq!(image.mime, "image/gif");
+        assert_eq!(STANDARD.decode(image.base64).unwrap(), bytes);
+        let png = root.join("not-a-photo.png");
+        fs::write(&png, &bytes).unwrap();
+        assert_eq!(catalog.read(&png).unwrap().kind, Format::Download);
+        let svg = root.join("picture.svg");
+        fs::write(&svg, "<svg/>").unwrap();
+        assert_eq!(catalog.read(&svg).unwrap().kind, Format::Download);
+        fs::OpenOptions::new().write(true).open(&gif).unwrap().set_len(MAX_IMAGE as u64 + 1).unwrap();
+        assert_eq!(catalog.read(&gif).unwrap().kind, Format::Download);
+        let hidden = root.join(".hidden.gif");
+        fs::write(&hidden, &bytes).unwrap();
+        assert_eq!(catalog.read(&hidden).unwrap_err(), Error::NotShared);
+        let outside = tmp.path().join("not-shared.gif");
+        fs::write(&outside, bytes).unwrap();
+        assert_eq!(catalog.read(&outside).unwrap_err(), Error::NotShared);
     }
 
     #[test]

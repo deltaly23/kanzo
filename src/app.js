@@ -1628,6 +1628,43 @@ function renderPlainPreview({ text }) {
     : el("p", {}, tr("This file is empty."));
 }
 
+function renderCodePreview({ text }) {
+  if (typeof text !== "string") throw new Error("Unsupported preview format.");
+  if (!text.length) return renderPlainPreview({ text });
+  const source = text.replace(/\r\n?/g, "\n");
+  const lines = [];
+  for (const _ of source.matchAll(/\n/g)) {
+    if (lines.length === 50000) return renderPlainPreview({ text });
+    lines.push(lines.length + 1);
+  }
+  if (!source.endsWith("\n")) lines.push(lines.length + 1);
+  // Source is always a text node, including HTML, scripts and template syntax.
+  return el("pre", { class: "file-preview-text file-preview-code", tabindex: "0" },
+    el("span", { class: "file-preview-lines", "aria-hidden": "true" }, lines.join("\n")),
+    el("code", {}, source));
+}
+
+const previewImageTypes = new Set(["image/jpeg", "image/png", "image/gif", "image/webp", "image/avif"]);
+
+async function decodePreviewImage({ name, image }, signal) {
+  if (!image || !previewImageTypes.has(image.mime) || typeof image.base64 !== "string" ||
+      !image.base64.length || image.base64.length > Math.ceil((8 * 1024 * 1024) / 3) * 4) return null;
+  // MIME comes from a fixed raster allowlist, even when the response is from a joined board.
+  // A data URL keeps these bytes out of navigable app routes and avoids a second file open.
+  const photo = el("img", { class: "file-preview-image", alt: name, draggable: "false" });
+  const cancel = () => photo.removeAttribute("src");
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    photo.src = "data:" + image.mime + ";base64," + image.base64;
+    await photo.decode();
+    return photo;
+  } catch {
+    return null;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
 const markdownPreviewTags = new Set([
   "p", "h1", "h2", "h3", "h4", "h5", "h6", "em", "strong", "del", "blockquote", "pre", "code",
   "ul", "ol", "li", "input", "table", "thead", "tbody", "tr", "th", "td", "hr", "br",
@@ -1682,12 +1719,16 @@ function renderMarkdownPreview(preview) {
   return formatted;
 }
 
-function configurePreviewChoices(preview) {
+function configurePreviewChoices(preview, photo) {
+  if (photo) previewFormats.set("image", { label: "Image", content: photo });
+  if (preview.kind === "code") {
+    previewFormats.set("code", { label: "Code", content: renderCodePreview(preview) });
+  }
   if (preview.kind === "markdown") {
     const formatted = renderMarkdownPreview(preview);
     if (formatted) previewFormats.set("markdown", { label: "Markdown", content: formatted });
   }
-  if (preview.kind !== "download") {
+  if (["text", "markdown", "code"].includes(preview.kind)) {
     previewFormats.set("text", { label: "Plain text", content: renderPlainPreview(preview) });
   }
   previewFormats.set("download", {
@@ -1770,7 +1811,7 @@ previewOpen.addEventListener("click", async () => {
 
 function downloadPreview() {
   if (!previewData) return;
-  const { name, text, utf8_bom: bom, downloadUrl } = previewData;
+  const { name, text, utf8_bom: bom, image, downloadUrl } = previewData;
   if (downloadUrl) {
     // The browser handles the streamed attachment directly, without buffering it in JS.
     const link = el("a", { href: downloadUrl, target: "_blank", rel: "noopener", hidden: true });
@@ -1780,7 +1821,14 @@ function downloadPreview() {
     return;
   }
   // Download the same approved bytes the user previewed, not the rendered HTML.
-  const blob = new Blob([bom === true ? "\uFEFF" : "", text], { type: "application/octet-stream" });
+  let parts = [bom === true ? "\uFEFF" : "", text];
+  if (image) {
+    const decoded = atob(image.base64);
+    const bytes = new Uint8Array(decoded.length);
+    for (let i = 0; i < decoded.length; i++) bytes[i] = decoded.charCodeAt(i);
+    parts = [bytes];
+  }
+  const blob = new Blob(parts, { type: "application/octet-stream" });
   const url = URL.createObjectURL(blob);
   const link = el("a", { href: url, download: name, hidden: true });
   filePreview.append(link);
@@ -1946,11 +1994,15 @@ async function showFilePreview(direction = 0) {
   }
   previewContent.setAttribute("aria-busy", "true");
 
-  let preview, error;
+  let preview, photo, error;
   try {
     preview = await api("POST", "/preview", { path }, board, request.signal);
-    if (!["download", "markdown", "text"].includes(preview.kind) || typeof preview.name !== "string") {
+    if (!["download", "markdown", "text", "code", "image"].includes(preview.kind) || typeof preview.name !== "string") {
       throw new Error("Unsupported preview format.");
+    }
+    if (preview.kind === "image" && isCurrent()) {
+      photo = await decodePreviewImage(preview, request.signal);
+      if (!photo) preview = { name: preview.name, kind: "download" };
     }
   } catch (err) {
     error = err;
@@ -1979,7 +2031,7 @@ async function showFilePreview(direction = 0) {
       if (preview.kind === "download") {
         previewData.downloadUrl = base(board) + "/api/download?" + new URLSearchParams({ path });
       }
-      configurePreviewChoices(preview);
+      configurePreviewChoices(preview, photo);
     } catch (err) {
       resetPreviewChoices();
       error = err;

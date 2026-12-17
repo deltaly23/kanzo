@@ -248,6 +248,8 @@ const ZH_CN = {
   "Create": "创建",
   // File preview.
   "Plain text": "纯文本",
+  "Image": "图片",
+  "Code": "代码",
   "Download": "下载",
   "Preview options": "预览选项",
   "Previous file": "上一个文件",

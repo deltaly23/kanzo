@@ -369,16 +369,21 @@ With `preview_dirs`, regular files in all subfolders are included by default. Ne
 an approved folder take effect without a restart. Existing folders must be present when Kanzo starts.
 Restart to change `preview_files` or `preview_dirs`. Removing an entry stops sharing it unless the path is still covered by another entry.
 
-Preview formats: TXT, MD, MARKDOWN, CSV, TSV, LOG, JSON, YAML, YML and TOML, as UTF-8 (optional BOM) up to 1 MiB. MD and MARKDOWN open formatted,
-and **Plain text** in the menu beside the close button shows the original source. If formatting is
-unavailable (for example, the Markdown source exceeds 256 KiB), the preview opens as plain text automatically. Markdown previews
-show link labels and image descriptions without opening links, loading images, or executing embedded HTML.
-Other supported formats open as plain text. The last option in the selector, **Download**, saves the
-original approved file immediately without leaving the current view. Shared regular files that cannot be
-previewed (such as PDFs, ZIPs or larger files) have no selector and show a **Download file** button
-instead. Those files are streamed on demand.
-An existing path alone does not grant access: downloads require the same `preview_files` or `preview_dirs` approval.
-Links to symlinked files or subfolders are blocked, and dot-prefixed entries inside shared folders are skipped.
+- **Text:** TXT, CSV, TSV, LOG, JSON, YAML, YML and TOML open as plain text. MD and MARKDOWN
+  open formatted, with **Plain text** available as a fallback if formatting is unavailable
+  (for example, above 256 KiB). Markdown previews show link labels and image descriptions without
+  opening links, loading images, or executing HTML.
+- **Code:** JS/JSX, TS/TSX, Python, Rust, Go, C#, Java, C/C++, shell, SQL, HTML, CSS and other
+  recognized source files open with line numbers and a **Plain text** fallback. Source is never executed.
+  Text and code must be UTF-8 (optional BOM) and no larger than 1 MiB.
+- **Images:** JPEG, PNG, GIF, WebP and AVIF up to 8 MiB open inside the preview when the browser
+  supports the format. SVG remains download-only.
+
+The last selector option, **Download**, saves the original file without leaving the preview. Shared
+files that cannot be previewed (such as PDFs, ZIPs, oversized files or images that cannot be decoded)
+show only a **Download file** button and are streamed on demand. Both previews and downloads require
+approval via `preview_files` or `preview_dirs`; links alone do not grant access. Symbolic links and
+dot-prefixed files or folders inside shared folders are blocked.
 For joined boards, configure previews on the shared board's host.
 
 **Only share files intended for everyone who can reach the board.** Kanzo has no user accounts.

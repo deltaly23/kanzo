@@ -1043,7 +1043,7 @@ async fn preview_file(Extension(catalog): Extension<Arc<preview::Catalog>>, Json
         catalog.read(&request.path)
     })
     .await?;
-    Ok(Json(result.map_err(file_error)?).into_response())
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(result.map_err(file_error)?)).into_response())
 }
 
 fn file_error(error: preview::Error) -> Fail {
@@ -1368,6 +1368,15 @@ mod tests {
         std::fs::write(&note, "nested text").unwrap();
         home.config.preview_dirs = vec![shared];
         assert_eq!(status(&home, Net::Sharing, &[], peer, request, &json!({ "path": note }).to_string()).await, "200");
+        let code = nested.join("sample.py");
+        std::fs::write(&code, "print('hello')").unwrap();
+        let photo = nested.join("photo.gif");
+        std::fs::write(&photo, b"GIF89a").unwrap();
+        for file in [code, photo] {
+            let body = json!({ "path": file }).to_string();
+            assert_eq!(status(&home, Net::Sharing, &[], peer, request, &body).await, "200");
+            assert_eq!(status(&home, Net::Private, &[], peer, request, &body).await, "403");
+        }
         let open = "POST /api/open HTTP/1.0\r\nHost: 127.0.0.1:PORT";
         assert_eq!(status(&home, Net::Sharing, &[], peer, open, &approved_body).await, "403");
         assert_eq!(status(&home, Net::Private, &[], peer, request, &approved_body).await, "403");
