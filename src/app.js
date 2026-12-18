@@ -1781,7 +1781,7 @@ function showPreviewFormat(format) {
   activePreviewFormat = format;
   previewChoice.value = format;
   previewBody.replaceChildren(mode.content);
-  previewOpen.hidden = format === "download" || !previewData.canOpenEditor;
+  previewOpen.hidden = !previewData.canOpenEditor;
   if (previewData.kind === "download") {
     setPreviewStatus(tr("No preview available for this file."));
   } else {
